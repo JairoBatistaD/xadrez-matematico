@@ -1,7 +1,18 @@
 import React, { useState } from 'react';
-import { Bot, Clock, Globe, GraduationCap, Play, Users, X } from 'lucide-react';
+import {
+  Bot,
+  Calculator,
+  Clock,
+  Crown,
+  Globe,
+  GraduationCap,
+  Play,
+  Users,
+  X,
+} from 'lucide-react';
 import type {
   BotStrength,
+  ChessVariant,
   DifficultyLevel,
   GameConfig,
   PlayerColor,
@@ -26,6 +37,7 @@ export const SetupModal: React.FC<SetupModalProps> = ({
   const [mode, setMode] = useState<'bot' | 'pvp'>(
     currentConfig.mode === 'pvp' ? 'pvp' : 'bot'
   );
+  const [variant, setVariant] = useState<ChessVariant>(currentConfig.variant);
   const [difficulty, setDifficulty] = useState<DifficultyLevel>(
     currentConfig.difficulty
   );
@@ -47,6 +59,7 @@ export const SetupModal: React.FC<SetupModalProps> = ({
     onStart({
       ...currentConfig,
       mode,
+      variant,
       difficulty,
       botStrength,
       humanColor,
@@ -168,63 +181,91 @@ export const SetupModal: React.FC<SetupModalProps> = ({
             </label>
           )}
 
-          {/* Math Difficulty */}
+          {/* Game Variant: Math vs Classic */}
           <div className="form-section">
-            <label className="section-label">
-              <GraduationCap size={15} /> Dificuldade das Contas (escalada pela peça)
-            </label>
-            <div className="choice-grid cols-3">
+            <label className="section-label">Estilo de Jogo</label>
+            <div className="choice-grid cols-2">
               <button
                 type="button"
-                className={`choice-card compact ${difficulty === 'facil' ? 'choice-active' : ''}`}
-                onClick={() => setDifficulty('facil')}
+                className={`choice-card ${variant === 'math' ? 'choice-active' : ''}`}
+                onClick={() => setVariant('math')}
               >
-                <strong>Fácil</strong>
-                <span>Somas, subtrações e tabuada</span>
+                <Calculator size={20} className="accent-blue" />
+                <strong>Xadrez Matemático</strong>
+                <span>Resolva a conta para mover</span>
               </button>
               <button
                 type="button"
-                className={`choice-card compact ${difficulty === 'medio' ? 'choice-active' : ''}`}
-                onClick={() => setDifficulty('medio')}
+                className={`choice-card ${variant === 'classic' ? 'choice-active' : ''}`}
+                onClick={() => setVariant('classic')}
               >
-                <strong>Médio</strong>
-                <span>Multiplicação, divisão e parênteses</span>
-              </button>
-              <button
-                type="button"
-                className={`choice-card compact ${difficulty === 'dificil' ? 'choice-active' : ''}`}
-                onClick={() => setDifficulty('dificil')}
-              >
-                <strong>Difícil</strong>
-                <span>Potências, raízes e equações de x</span>
+                <Crown size={20} className="accent-amber" />
+                <strong>Xadrez Clássico</strong>
+                <span>Sem contas, regras tradicionais</span>
               </button>
             </div>
           </div>
 
-          {/* Timer Preset */}
-          <div className="form-section">
-            <label className="section-label">
-              <Clock size={15} /> Tempo Base por Conta (+ bônus em peças maiores)
-            </label>
-            <div className="segmented-control">
-              {(
-                [
-                  [15, 'Rápido (15s)'],
-                  [25, 'Padrão (25s)'],
-                  [40, 'Relaxado (40s)'],
-                ] as const
-              ).map(([sec, label]) => (
-                <button
-                  key={sec}
-                  type="button"
-                  className={`seg-btn ${timerBaseSec === sec ? 'seg-active' : ''}`}
-                  onClick={() => setTimerBaseSec(sec)}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-          </div>
+          {/* Math settings (only shown in Math variant) */}
+          {variant === 'math' && (
+            <>
+              <div className="form-section">
+                <label className="section-label">
+                  <GraduationCap size={15} /> Dificuldade das Contas (escalada pela peça)
+                </label>
+                <div className="choice-grid cols-3">
+                  <button
+                    type="button"
+                    className={`choice-card compact ${difficulty === 'facil' ? 'choice-active' : ''}`}
+                    onClick={() => setDifficulty('facil')}
+                  >
+                    <strong>Fácil</strong>
+                    <span>Somas, subtrações e tabuada</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`choice-card compact ${difficulty === 'medio' ? 'choice-active' : ''}`}
+                    onClick={() => setDifficulty('medio')}
+                  >
+                    <strong>Médio</strong>
+                    <span>Multiplicação, divisão e parênteses</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`choice-card compact ${difficulty === 'dificil' ? 'choice-active' : ''}`}
+                    onClick={() => setDifficulty('dificil')}
+                  >
+                    <strong>Difícil</strong>
+                    <span>Potências, raízes e equações de x</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="form-section">
+                <label className="section-label">
+                  <Clock size={15} /> Tempo Base por Conta (+ bônus em peças maiores)
+                </label>
+                <div className="segmented-control">
+                  {(
+                    [
+                      [15, 'Rápido (15s)'],
+                      [25, 'Padrão (25s)'],
+                      [40, 'Relaxado (40s)'],
+                    ] as const
+                  ).map(([sec, label]) => (
+                    <button
+                      key={sec}
+                      type="button"
+                      className={`seg-btn ${timerBaseSec === sec ? 'seg-active' : ''}`}
+                      onClick={() => setTimerBaseSec(sec)}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </>
+          )}
 
           <button type="submit" className="btn btn-primary btn-lg full-width">
             <Play size={18} /> Começar Partida

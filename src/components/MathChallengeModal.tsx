@@ -18,6 +18,7 @@ import { ChessPiece } from './ChessPiece';
 interface MathChallengeModalProps {
   pending: PendingMove;
   soundEnabled: boolean;
+  funnyMode?: boolean;
   onSuccess: (elapsedSec: number) => void;
   onFail: (reason: 'miss' | 'timeout', givenAnswer?: string) => void;
 }
@@ -31,6 +32,7 @@ type FeedbackState =
 export const MathChallengeModal: React.FC<MathChallengeModalProps> = ({
   pending,
   soundEnabled,
+  funnyMode = true,
   onSuccess,
   onFail,
 }) => {
@@ -71,7 +73,7 @@ export const MathChallengeModal: React.FC<MathChallengeModalProps> = ({
       if (remaining <= 0 && !resolvedRef.current) {
         resolvedRef.current = true;
         window.clearInterval(interval);
-        soundFx.wrong(soundEnabled);
+        soundFx.wrong(soundEnabled, funnyMode);
         setFeedback({ status: 'timeout' });
         window.setTimeout(() => {
           onFail('timeout');
@@ -80,7 +82,7 @@ export const MathChallengeModal: React.FC<MathChallengeModalProps> = ({
     }, 80);
 
     return () => window.clearInterval(interval);
-  }, [feedback.status, onFail, problem.timeLimitSec, soundEnabled]);
+  }, [feedback.status, funnyMode, onFail, problem.timeLimitSec, soundEnabled]);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -100,7 +102,7 @@ export const MathChallengeModal: React.FC<MathChallengeModalProps> = ({
         onSuccess(elapsedSec);
       }, 650);
     } else {
-      soundFx.wrong(soundEnabled);
+      soundFx.wrong(soundEnabled, funnyMode);
       setFeedback({ status: 'wrong', given: input.trim() });
       window.setTimeout(() => {
         onFail('miss', input.trim());
@@ -111,7 +113,7 @@ export const MathChallengeModal: React.FC<MathChallengeModalProps> = ({
   const handleGiveUp = () => {
     if (resolvedRef.current || feedback.status !== 'idle') return;
     resolvedRef.current = true;
-    soundFx.wrong(soundEnabled);
+    soundFx.wrong(soundEnabled, funnyMode);
     setFeedback({ status: 'wrong', given: 'Desistiu' });
     window.setTimeout(() => {
       onFail('miss', 'Desistiu');

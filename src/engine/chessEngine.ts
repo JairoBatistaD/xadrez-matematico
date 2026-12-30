@@ -1,6 +1,7 @@
 import { Chess, type Square } from 'chess.js';
 import type {
   CapturedSummary,
+  CheckingAttacker,
   GameOverInfo,
   PieceType,
   PlayerColor,
@@ -109,6 +110,102 @@ export function getKingSquare(chess: Chess, color: PlayerColor): Square | null {
   return null;
 }
 
+/**
+ * Finds the exact enemy piece(s) currently attacking the given king (supports double checks!).
+ */
+export function getCheckingAttackers(
+  chess: Chess,
+  kingColor: PlayerColor
+): CheckingAttacker[] {
+  const board = chess.board();
+  let kr = -1;
+  let kc = -1;
+  for (let r = 0; r < 8; r++) {
+    for (let c = 0; c < 8; c++) {
+      const cell = board[r][c];
+      if (cell && cell.type === 'k' && cell.color === kingColor) {
+        kr = r;
+        kc = c;
+        break;
+      }
+    }
+    if (kr !== -1) break;
+  }
+  if (kr === -1) return [];
+
+  const enemy = opponentColor(kingColor);
+  const attackers: CheckingAttacker[] = [];
+  const inBounds = (r: number, c: number) => r >= 0 && r < 8 && c >= 0 && c < 8;
+
+  // 1. Enemy pawns attacking the king
+  // White pawns move upward (decreasing row), so they attack from kr + 1;
+  // Black pawns move downward (increasing row), so they attack from kr - 1.
+  const pawnRow = enemy === 'w' ? kr + 1 : kr - 1;
+  for (const dc of [-1, 1]) {
+    const pc = kc + dc;
+    if (inBounds(pawnRow, pc)) {
+      const cell = board[pawnRow][pc];
+      if (cell && cell.color === enemy && cell.type === 'p') {
+        attackers.push({ square: cell.square, type: 'p', color: enemy });
+      }
+    }
+  }
+
+  // 2. Enemy knights
+  const knightOffsets = [
+    [-2, -1], [-2, 1], [-1, -2], [-1, 2],
+    [1, -2], [1, 2], [2, -1], [2, 1],
+  ];
+  for (const [dr, dc] of knightOffsets) {
+    const nr = kr + dr;
+    const nc = kc + dc;
+    if (inBounds(nr, nc)) {
+      const cell = board[nr][nc];
+      if (cell && cell.color === enemy && cell.type === 'n') {
+        attackers.push({ square: cell.square, type: 'n', color: enemy });
+      }
+    }
+  }
+
+  // 3. Sliding orthogonal (Rook / Queen)
+  const orthoDirs = [[-1, 0], [1, 0], [0, -1], [0, 1]];
+  for (const [dr, dc] of orthoDirs) {
+    let nr = kr + dr;
+    let nc = kc + dc;
+    while (inBounds(nr, nc)) {
+      const cell = board[nr][nc];
+      if (cell) {
+        if (cell.color === enemy && (cell.type === 'r' || cell.type === 'q')) {
+          attackers.push({ square: cell.square, type: cell.type, color: enemy });
+        }
+        break;
+      }
+      nr += dr;
+      nc += dc;
+    }
+  }
+
+  // 4. Sliding diagonal (Bishop / Queen)
+  const diagDirs = [[-1, -1], [-1, 1], [1, -1], [1, 1]];
+  for (const [dr, dc] of diagDirs) {
+    let nr = kr + dr;
+    let nc = kc + dc;
+    while (inBounds(nr, nc)) {
+      const cell = board[nr][nc];
+      if (cell) {
+        if (cell.color === enemy && (cell.type === 'b' || cell.type === 'q')) {
+          attackers.push({ square: cell.square, type: cell.type, color: enemy });
+        }
+        break;
+      }
+      nr += dr;
+      nc += dc;
+    }
+  }
+
+  return attackers;
+}
+
 export function getCapturedPieces(chess: Chess): CapturedSummary {
   const present: Record<PlayerColor, Record<Exclude<PieceType, 'k'>, number>> = {
     w: { q: 0, r: 0, b: 0, n: 0, p: 0 },
@@ -156,20 +253,25 @@ export function evaluateGameOver(
   if (chess.isCheckmate()) {
     const loser = chess.turn();
     const winner = opponentColor(loser);
+    const attackers = getCheckingAttackers(chess, loser);
     return {
       winner,
       reason: 'checkmate',
       title: `Xeque-mate! ${colorNamePt(winner)} vencem`,
       description: `O Rei das ${colorNamePt(loser)} não tem escapatória.`,
+      attackers,
+      loserColor: loser,
     };
   }
 
   if (chess.isStalemate()) {
+    const stalemated = chess.turn();
     return {
       winner: 'draw',
       reason: 'stalemate',
       title: 'Empate por Afogamento',
-      description: `${colorNamePt(chess.turn())} não possuem jogadas legais, mas não estão em xeque.`,
+      description: `${colorNamePt(stalemated)} não possuem jogadas legais, mas não estão em xeque.`,
+      stalematedColor: stalemated,
     };
   }
 
@@ -207,7 +309,8 @@ export function evaluateGameOver(
 
 export function createKingUndefendedGameOver(
   loser: PlayerColor,
-  reason: 'miss' | 'timeout'
+  reason: 'miss' | 'timeout',
+  attackers: CheckingAttacker[] = []
 ): GameOverInfo {
   const winner = opponentColor(loser);
   const actionText =
@@ -217,5 +320,7 @@ export function createKingUndefendedGameOver(
     reason: 'king_undefended',
     title: `Xeque Fatal! ${colorNamePt(winner)} vencem`,
     description: `${colorNamePt(loser)} estavam em xeque, ${actionText} e deixaram o Rei indefeso.`,
+    attackers,
+    loserColor: loser,
   };
 }

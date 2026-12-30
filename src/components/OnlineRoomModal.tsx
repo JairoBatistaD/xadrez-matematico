@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  ChessVariant,
   DifficultyLevel,
   OnlineRoomInfo,
   PlayerColor,
@@ -23,12 +24,14 @@ import { buildInviteUrl, normalizeRoomCode } from '../engine/onlineRoom';
 export interface HostRoomRequest {
   playerName: string;
   colorChoice: PlayerColor | 'random';
+  variant: ChessVariant;
   difficulty: DifficultyLevel;
   timerBaseSec: TimerPreset;
 }
 
 interface OnlineRoomModalProps {
   initialJoinCode: string | null;
+  defaultVariant: ChessVariant;
   defaultDifficulty: DifficultyLevel;
   defaultTimer: TimerPreset;
   roomInfo: OnlineRoomInfo | null;
@@ -41,6 +44,7 @@ interface OnlineRoomModalProps {
 
 export const OnlineRoomModal: React.FC<OnlineRoomModalProps> = ({
   initialJoinCode,
+  defaultVariant,
   defaultDifficulty,
   defaultTimer,
   roomInfo,
@@ -55,6 +59,7 @@ export const OnlineRoomModal: React.FC<OnlineRoomModalProps> = ({
   );
   const [playerName, setPlayerName] = useState('');
   const [colorChoice, setColorChoice] = useState<PlayerColor | 'random'>('w');
+  const [variant, setVariant] = useState<ChessVariant>(defaultVariant);
   const [difficulty, setDifficulty] =
     useState<DifficultyLevel>(defaultDifficulty);
   const [timerBaseSec, setTimerBaseSec] = useState<TimerPreset>(defaultTimer);
@@ -89,6 +94,7 @@ export const OnlineRoomModal: React.FC<OnlineRoomModalProps> = ({
     onCreateRoom({
       playerName: playerName.trim() || 'Anfitrião',
       colorChoice,
+      variant,
       difficulty,
       timerBaseSec,
     });
@@ -261,52 +267,76 @@ export const OnlineRoomModal: React.FC<OnlineRoomModalProps> = ({
                 </div>
 
                 <div className="form-section">
-                  <label className="section-label">
-                    <GraduationCap size={15} /> Dificuldade das Contas
-                  </label>
+                  <label className="section-label">Estilo de Jogo</label>
                   <div className="segmented-control">
-                    {(
-                      [
-                        ['facil', 'Fácil'],
-                        ['medio', 'Médio'],
-                        ['dificil', 'Difícil'],
-                      ] as const
-                    ).map(([val, label]) => (
-                      <button
-                        key={val}
-                        type="button"
-                        className={`seg-btn ${difficulty === val ? 'seg-active' : ''}`}
-                        onClick={() => setDifficulty(val)}
-                      >
-                        {label}
-                      </button>
-                    ))}
+                    <button
+                      type="button"
+                      className={`seg-btn ${variant === 'math' ? 'seg-active' : ''}`}
+                      onClick={() => setVariant('math')}
+                    >
+                      🧮 Matemático
+                    </button>
+                    <button
+                      type="button"
+                      className={`seg-btn ${variant === 'classic' ? 'seg-active' : ''}`}
+                      onClick={() => setVariant('classic')}
+                    >
+                      ♟️ Clássico
+                    </button>
                   </div>
                 </div>
 
-                <div className="form-section">
-                  <label className="section-label">
-                    <Clock size={15} /> Tempo Base por Conta
-                  </label>
-                  <div className="segmented-control">
-                    {(
-                      [
-                        [15, '15s'],
-                        [25, '25s'],
-                        [40, '40s'],
-                      ] as const
-                    ).map(([sec, label]) => (
-                      <button
-                        key={sec}
-                        type="button"
-                        className={`seg-btn ${timerBaseSec === sec ? 'seg-active' : ''}`}
-                        onClick={() => setTimerBaseSec(sec)}
-                      >
-                        {label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
+                {variant === 'math' && (
+                  <>
+                    <div className="form-section">
+                      <label className="section-label">
+                        <GraduationCap size={15} /> Dificuldade das Contas
+                      </label>
+                      <div className="segmented-control">
+                        {(
+                          [
+                            ['facil', 'Fácil'],
+                            ['medio', 'Médio'],
+                            ['dificil', 'Difícil'],
+                          ] as const
+                        ).map(([val, label]) => (
+                          <button
+                            key={val}
+                            type="button"
+                            className={`seg-btn ${difficulty === val ? 'seg-active' : ''}`}
+                            onClick={() => setDifficulty(val)}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="form-section">
+                      <label className="section-label">
+                        <Clock size={15} /> Tempo Base por Conta
+                      </label>
+                      <div className="segmented-control">
+                        {(
+                          [
+                            [15, '15s'],
+                            [25, '25s'],
+                            [40, '40s'],
+                          ] as const
+                        ).map(([sec, label]) => (
+                          <button
+                            key={sec}
+                            type="button"
+                            className={`seg-btn ${timerBaseSec === sec ? 'seg-active' : ''}`}
+                            onClick={() => setTimerBaseSec(sec)}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </>
+                )}
 
                 <button type="submit" className="btn btn-primary btn-lg full-width">
                   <Globe size={18} /> Criar Sala e Gerar Link

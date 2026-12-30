@@ -2,10 +2,33 @@ import React, { useState } from 'react';
 import type { Chess, Move, Square } from 'chess.js';
 import type { PlayerColor } from '../types/game';
 import { PIECE_META } from '../engine/mathGenerator';
+import type { PieceMoodState } from '../engine/pieceMoods';
 import { ChessPiece } from './ChessPiece';
+import {
+  CaptureEffectOverlay,
+  type CaptureEffect,
+} from './CaptureEffectOverlay';
 
 const FILES = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'] as const;
 const RANKS = ['8', '7', '6', '5', '4', '3', '2', '1'] as const;
+
+export interface MovingPieceAnim {
+  id: number;
+  from: Square;
+  to: Square;
+  isKnight: boolean;
+}
+
+function squareToDisplayGrid(
+  sq: Square,
+  orientation: PlayerColor
+): { col: number; row: number } {
+  const fileIdx = FILES.indexOf(sq[0] as (typeof FILES)[number]);
+  const rankIdx = RANKS.indexOf(sq[1] as (typeof RANKS)[number]);
+  return orientation === 'w'
+    ? { col: fileIdx, row: rankIdx }
+    : { col: 7 - fileIdx, row: 7 - rankIdx };
+}
 
 interface ChessBoardProps {
   chess: Chess;
@@ -15,6 +38,10 @@ interface ChessBoardProps {
   lastMove: { from: Square; to: Square } | null;
   pendingHighlight: { from: Square; to: Square } | null;
   checkSquare: Square | null;
+  pieceMoods?: Map<Square, PieceMoodState>;
+  captureEffect?: CaptureEffect | null;
+  movingAnims?: MovingPieceAnim[];
+  isClassic?: boolean;
   disabled: boolean;
   onSquareClick: (square: Square) => void;
   onDropMove: (from: Square, to: Square) => void;
@@ -28,6 +55,10 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
   lastMove,
   pendingHighlight,
   checkSquare,
+  pieceMoods,
+  captureEffect,
+  movingAnims,
+  isClassic = false,
   disabled,
   onSquareClick,
   onDropMove,
@@ -46,10 +77,19 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
   const selectedPiece = selectedSquare ? chess.get(selectedSquare) : null;
   const activeTurn = chess.turn();
 
+  const isHeavyHit =
+    captureEffect &&
+    (captureEffect.attacker === 'n' ||
+      captureEffect.attacker === 'r' ||
+      captureEffect.attacker === 'q');
+
   return (
     <div className="board-shell">
       <div
-        className={`chess-board ${disabled ? 'board-disabled' : ''}`}
+        key={isHeavyHit ? `shake-${captureEffect.id}` : 'board-steady'}
+        className={`chess-board ${disabled ? 'board-disabled' : ''} ${
+          isHeavyHit ? 'board-hit-shake' : ''
+        }`}
         role="grid"
         aria-label="Tabuleiro de Xadrez Matemático"
       >
@@ -61,6 +101,23 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
             const isLight = (fileIdx + rankNum) % 2 === 1;
 
             const piece = chess.get(square);
+            const moodState = piece ? pieceMoods?.get(square) : undefined;
+            const activeCaptureHere =
+              captureEffect && captureEffect.square === square
+                ? captureEffect
+                : null;
+            const activeMoveAnim = movingAnims?.find((a) => a.to === square);
+            let moveStyle: React.CSSProperties | undefined;
+            if (activeMoveAnim) {
+              const fromPos = squareToDisplayGrid(activeMoveAnim.from, orientation);
+              const toPos = squareToDisplayGrid(activeMoveAnim.to, orientation);
+              const dx = (fromPos.col - toPos.col) * 100;
+              const dy = (fromPos.row - toPos.row) * 100;
+              moveStyle = {
+                '--from-x': `${dx}%`,
+                '--from-y': `${dy}%`,
+              } as React.CSSProperties;
+            }
             const isSelected = selectedSquare === square;
             const legalMove = legalTargets.get(square);
             const isLastFrom = lastMove?.from === square;
@@ -134,28 +191,72 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
 
                 {piece && (
                   <div
-                    className={`piece-wrapper ${canDrag ? 'piece-draggable' : ''} ${
-                      dragFrom === square ? 'piece-dragging' : ''
+                    key={
+                      activeMoveAnim
+                        ? `move-${activeMoveAnim.id}-${square}`
+                        : `static-${square}`
+                    }
+                    className={`piece-mover ${
+                      activeMoveAnim
+                        ? activeMoveAnim.isKnight
+                          ? 'piece-move-knight'
+                          : 'piece-move-slide'
+                        : ''
                     }`}
-                    draggable={canDrag}
-                    onDragStart={(e) => {
-                      if (!canDrag) {
-                        e.preventDefault();
-                        return;
-                      }
-                      setDragFrom(square);
-                      e.dataTransfer.setData('text/plain', square);
-                      e.dataTransfer.effectAllowed = 'move';
-                      if (selectedSquare !== square) {
-                        onSquareClick(square);
-                      }
-                    }}
-                    onDragEnd={() => {
-                      setDragFrom(null);
-                      setDragOver(null);
-                    }}
+                    style={moveStyle}
                   >
-                    <ChessPiece type={piece.type} color={piece.color} />
+                    <div
+                      className={`piece-wrapper ${canDrag ? 'piece-draggable' : ''} ${
+                        dragFrom === square ? 'piece-dragging' : ''
+                      } ${
+                        activeCaptureHere
+                          ? `attack-anim-${activeCaptureHere.attacker}`
+                          : moodState
+                            ? `mood-anim-${moodState.mood}`
+                            : ''
+                      }`}
+                      draggable={canDrag}
+                      onDragStart={(e) => {
+                        if (!canDrag) {
+                          e.preventDefault();
+                          return;
+                        }
+                        setDragFrom(square);
+                        e.dataTransfer.setData('text/plain', square);
+                        e.dataTransfer.effectAllowed = 'move';
+                        if (selectedSquare !== square) {
+                          onSquareClick(square);
+                        }
+                      }}
+                      onDragEnd={() => {
+                        setDragFrom(null);
+                        setDragOver(null);
+                      }}
+                    >
+                      <ChessPiece
+                        type={piece.type}
+                        color={piece.color}
+                        moodState={moodState}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {activeCaptureHere && (
+                  <CaptureEffectOverlay
+                    key={activeCaptureHere.id}
+                    effect={activeCaptureHere}
+                    isTopRow={rIdx === 0}
+                  />
+                )}
+
+                {moodState?.bubble && !activeCaptureHere && (
+                  <div
+                    className={`comic-bubble bubble-${moodState.mood} ${
+                      rIdx === 0 ? 'bubble-below' : ''
+                    }`}
+                  >
+                    {moodState.bubble}
                   </div>
                 )}
               </button>
@@ -171,8 +272,14 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
             style={{ backgroundColor: PIECE_META[selectedPiece.type].badgeColor }}
           />
           <span>
-            <strong>{PIECE_META[selectedPiece.type].name}</strong> selecionado —
-            desafio <strong>{PIECE_META[selectedPiece.type].tierLabel}</strong>{' '}
+            <strong>{PIECE_META[selectedPiece.type].name}</strong> selecionado
+            {!isClassic && (
+              <>
+                {' '}
+                — desafio{' '}
+                <strong>{PIECE_META[selectedPiece.type].tierLabel}</strong>
+              </>
+            )}{' '}
             ({legalMoves.length}{' '}
             {legalMoves.length === 1 ? 'lance possível' : 'lances possíveis'})
           </span>

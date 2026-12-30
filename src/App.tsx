@@ -18,6 +18,7 @@ import {
   RotateCw,
   Settings2,
   SkipForward,
+  Smile,
   Trophy,
   User,
   Volume2,
@@ -45,6 +46,7 @@ import {
   createKingUndefendedGameOver,
   evaluateGameOver,
   getCapturedPieces,
+  getCheckingAttackers,
   getKingSquare,
   getLegalMovesForSquare,
   getPositionKey,
@@ -62,7 +64,14 @@ import {
   readInviteCodeFromUrl,
 } from './engine/onlineRoom';
 import { soundFx } from './engine/sound';
-import { ChessBoard } from './components/ChessBoard';
+import { computeBoardMoods, type FunnyEvent } from './engine/pieceMoods';
+import { ChessBoard, type MovingPieceAnim } from './components/ChessBoard';
+import { type CaptureEffect } from './components/CaptureEffectOverlay';
+import {
+  ComboOverlay,
+  type ComboBannerState,
+} from './components/ComboOverlay';
+import { GameOverCutsceneModal } from './components/GameOverCutsceneModal';
 import { ChessPiece } from './components/ChessPiece';
 import { MathChallengeModal } from './components/MathChallengeModal';
 import { PromotionModal } from './components/PromotionModal';
@@ -82,6 +91,7 @@ const EMPTY_STATS = (): Record<PlayerColor, PlayerStats> => ({
 
 const DEFAULT_CONFIG: GameConfig = {
   mode: 'bot',
+  variant: 'math',
   difficulty: 'medio',
   botStrength: 'intermediario',
   humanColor: 'w',
@@ -141,8 +151,84 @@ export function App() {
 
   const [showSetup, setShowSetup] = useState<boolean>(false);
   const [showRules, setShowRules] = useState<boolean>(false);
+  const [showCutscene, setShowCutscene] = useState<boolean>(false);
+  const [funnyMode, setFunnyMode] = useState<boolean>(true);
+  const [funnyEvent, setFunnyEvent] = useState<FunnyEvent | null>(null);
+  const [captureEffect, setCaptureEffect] = useState<CaptureEffect | null>(null);
+  const [movingAnims, setMovingAnims] = useState<MovingPieceAnim[]>([]);
+  const [captureStreak, setCaptureStreak] = useState<Record<PlayerColor, number>>({
+    w: 0,
+    b: 0,
+  });
+  const [comboBanner, setComboBanner] = useState<ComboBannerState | null>(null);
 
   const recordIdRef = useRef<number>(1);
+  const funnyTimerRef = useRef<number | null>(null);
+  const captureTimerRef = useRef<number | null>(null);
+  const captureDelayTimerRef = useRef<number | null>(null);
+  const moveAnimTimerRef = useRef<number | null>(null);
+  const comboTimerRef = useRef<number | null>(null);
+  const cutsceneTimerRef = useRef<number | null>(null);
+  const captureStreakRef = useRef<Record<PlayerColor, number>>({ w: 0, b: 0 });
+  const funnyModeRef = useRef<boolean>(funnyMode);
+
+  useEffect(() => {
+    funnyModeRef.current = funnyMode;
+  }, [funnyMode]);
+
+  const triggerMoveAnims = useCallback((anims: MovingPieceAnim[]) => {
+    if (moveAnimTimerRef.current !== null) {
+      window.clearTimeout(moveAnimTimerRef.current);
+    }
+    setMovingAnims(anims);
+    moveAnimTimerRef.current = window.setTimeout(() => {
+      setMovingAnims([]);
+      moveAnimTimerRef.current = null;
+    }, 460);
+  }, []);
+
+  const triggerComboBanner = useCallback((combo: Omit<ComboBannerState, 'id'>) => {
+    if (comboTimerRef.current !== null) {
+      window.clearTimeout(comboTimerRef.current);
+    }
+    setComboBanner({ ...combo, id: Date.now() });
+    comboTimerRef.current = window.setTimeout(() => {
+      setComboBanner(null);
+      comboTimerRef.current = null;
+    }, 2400);
+  }, []);
+
+  const triggerCaptureEffect = useCallback(
+    (fx: Omit<CaptureEffect, 'id'>) => {
+      if (!funnyModeRef.current) return;
+      if (captureDelayTimerRef.current !== null) {
+        window.clearTimeout(captureDelayTimerRef.current);
+      }
+      if (captureTimerRef.current !== null) {
+        window.clearTimeout(captureTimerRef.current);
+      }
+      // Small delay so the piece visibly arrives before the punch/kick hits!
+      captureDelayTimerRef.current = window.setTimeout(() => {
+        setCaptureEffect({ ...fx, id: Date.now() });
+        captureTimerRef.current = window.setTimeout(() => {
+          setCaptureEffect(null);
+          captureTimerRef.current = null;
+        }, 1100);
+      }, 160);
+    },
+    []
+  );
+
+  const triggerFunnyEvent = useCallback((ev: Omit<FunnyEvent, 'id'>) => {
+    if (funnyTimerRef.current !== null) {
+      window.clearTimeout(funnyTimerRef.current);
+    }
+    setFunnyEvent({ ...ev, id: Date.now() });
+    funnyTimerRef.current = window.setTimeout(() => {
+      setFunnyEvent(null);
+      funnyTimerRef.current = null;
+    }, 2800);
+  }, []);
   const positionCountsRef = useRef<Map<string, number>>(
     new Map([[getPositionKey(INITIAL_FEN), 1]])
   );
@@ -154,6 +240,7 @@ export function App() {
   const fenRef = useRef<string>(fen);
   const configRef = useRef<GameConfig>(config);
   const pendingHostSetupRef = useRef<{
+    variant: GameConfig['variant'];
     difficulty: GameConfig['difficulty'];
     timerBaseSec: GameConfig['timerBaseSec'];
   } | null>(null);
@@ -179,10 +266,15 @@ export function App() {
   }, []);
 
   const chess = useMemo(() => new Chess(fen), [fen]);
+  const isClassic = config.variant === 'classic';
   const turn = chess.turn();
   const inCheck = chess.inCheck();
   const checkSquare = inCheck ? getKingSquare(chess, turn) : null;
   const captured = useMemo(() => getCapturedPieces(chess), [chess]);
+  const pieceMoods = useMemo(
+    () => (funnyMode ? computeBoardMoods(chess, orientation, funnyEvent) : undefined),
+    [chess, funnyEvent, funnyMode, orientation]
+  );
 
   const isBotTurn =
     config.mode === 'bot' && !gameOver && turn !== config.humanColor;
@@ -253,6 +345,17 @@ export function App() {
     setPendingMove(null);
     setBotThinking(null);
     setOpponentSolving(null);
+    setFunnyEvent(null);
+    setCaptureEffect(null);
+    setMovingAnims([]);
+    captureStreakRef.current = { w: 0, b: 0 };
+    setCaptureStreak({ w: 0, b: 0 });
+    setComboBanner(null);
+    if (cutsceneTimerRef.current !== null) {
+      window.clearTimeout(cutsceneTimerRef.current);
+      cutsceneTimerRef.current = null;
+    }
+    setShowCutscene(false);
     setHistory([]);
     setStats(EMPTY_STATS());
     setGameOver(null);
@@ -288,8 +391,9 @@ export function App() {
       from: Square,
       to: Square,
       promotion: Exclude<PieceType, 'p' | 'k'> | undefined,
-      problem: PendingMove['problem'],
-      elapsedSec: number,
+      piece: PieceType,
+      problem?: PendingMove['problem'],
+      elapsedSec?: number,
       options?: { isBot?: boolean; isRemote?: boolean }
     ) => {
       const activeConfig = configRef.current;
@@ -313,19 +417,95 @@ export function App() {
       setPendingMove(null);
       setOpponentSolving(null);
 
+      // Smooth point-to-point slide animation (including castling rook!)
+      const animId = Date.now();
+      const anims: MovingPieceAnim[] = [
+        { id: animId, from, to, isKnight: moveResult.piece === 'n' },
+      ];
+      if (moveResult.flags.includes('k')) {
+        anims.push({
+          id: animId + 1,
+          from: movingColor === 'w' ? 'h1' : 'h8',
+          to: movingColor === 'w' ? 'f1' : 'f8',
+          isKnight: false,
+        });
+      } else if (moveResult.flags.includes('q')) {
+        anims.push({
+          id: animId + 1,
+          from: movingColor === 'w' ? 'a1' : 'a8',
+          to: movingColor === 'w' ? 'd1' : 'd8',
+          isKnight: false,
+        });
+      }
+      triggerMoveAnims(anims);
+
+      triggerFunnyEvent({
+        type: moveResult.captured ? 'capture' : 'move_ok',
+        square: to,
+        piece,
+        color: movingColor,
+      });
+
+      if (moveResult.captured) {
+        triggerCaptureEffect({
+          square: to,
+          attacker: moveResult.piece,
+          attackerColor: movingColor,
+          victim: moveResult.captured,
+          victimColor: opponentColor(movingColor),
+        });
+
+        // Strict capture combo: 3+ captures in a row WITHOUT losing a piece in between!
+        // Losing a piece resets the victim side's streak immediately.
+        const victimColor = opponentColor(movingColor);
+        const nextStreak = captureStreakRef.current[movingColor] + 1;
+        captureStreakRef.current = {
+          ...captureStreakRef.current,
+          [movingColor]: nextStreak,
+          [victimColor]: 0,
+        };
+        setCaptureStreak({ ...captureStreakRef.current });
+
+        if (nextStreak >= 3) {
+          const room = onlineRoomRef.current;
+          const playerLabel = options?.isBot
+            ? 'BOT IA'
+            : activeConfig.mode === 'online' && room
+              ? (options?.isRemote ? room.opponentName : room.myName).toUpperCase()
+              : colorNamePt(movingColor).toUpperCase();
+          window.setTimeout(() => {
+            triggerComboBanner({
+              count: nextStreak,
+              color: movingColor,
+              playerLabel,
+            });
+            soundFx.combo(activeConfig.soundEnabled, nextStreak);
+          }, 190);
+        }
+      } else if (captureStreakRef.current[movingColor] !== 0) {
+        captureStreakRef.current = {
+          ...captureStreakRef.current,
+          [movingColor]: 0,
+        };
+        setCaptureStreak({ ...captureStreakRef.current });
+      }
+
       // Broadcast to online opponent if this was our local move
       if (activeConfig.mode === 'online' && !options?.isRemote) {
         onlineClientRef.current?.send({
           type: 'move_committed',
           from,
           to,
+          piece,
           promotion,
           problem,
           elapsedSec,
         });
       }
 
-      updatePlayerStats(movingColor, 'correct');
+      if (problem) {
+        updatePlayerStats(movingColor, 'correct');
+      }
 
       setHistory((prev) => [
         ...prev,
@@ -335,10 +515,10 @@ export function App() {
           color: movingColor,
           type: 'move',
           san: moveResult.san,
-          piece: problem.piece,
-          expression: problem.expression,
-          promptLabel: problem.promptLabel,
-          answer: problem.answer,
+          piece,
+          expression: problem?.expression,
+          promptLabel: problem?.promptLabel,
+          answer: problem?.answer,
           elapsedSec,
           isBot: options?.isBot,
         },
@@ -347,18 +527,53 @@ export function App() {
       const over = evaluateGameOver(nextChess, positionCountsRef.current);
       if (over) {
         setGameOver(over);
-        soundFx.gameOver(activeConfig.soundEnabled);
+        // Play move/capture sound immediately so the final move is clearly seen & heard first
+        if (moveResult.captured) {
+          if (funnyModeRef.current) {
+            soundFx.captureAttack(activeConfig.soundEnabled, moveResult.piece);
+          } else {
+            soundFx.capture(activeConfig.soundEnabled);
+          }
+        } else {
+          soundFx.move(activeConfig.soundEnabled);
+        }
+
+        if (over.reason === 'stalemate' || over.reason === 'checkmate') {
+          const delayMs =
+            moveResult.captured && funnyModeRef.current ? 1200 : 850;
+          if (cutsceneTimerRef.current !== null) {
+            window.clearTimeout(cutsceneTimerRef.current);
+          }
+          cutsceneTimerRef.current = window.setTimeout(() => {
+            setShowCutscene(true);
+            if (over.reason === 'stalemate') {
+              soundFx.drown(activeConfig.soundEnabled);
+            } else {
+              soundFx.checkmateKO(activeConfig.soundEnabled);
+            }
+            cutsceneTimerRef.current = null;
+          }, delayMs);
+        } else {
+          soundFx.gameOver(activeConfig.soundEnabled);
+        }
         setBanner({ tone: 'success', text: over.title });
       } else {
         if (nextChess.inCheck()) {
           soundFx.check(activeConfig.soundEnabled);
           setBanner({
             tone: 'danger',
-            text: `Xeque em ${colorNamePt(nextChess.turn())}! Acerte a próxima conta para salvar o Rei.`,
+            text:
+              activeConfig.variant === 'classic'
+                ? `Xeque em ${colorNamePt(nextChess.turn())}!`
+                : `Xeque em ${colorNamePt(nextChess.turn())}! Acerte a próxima conta para salvar o Rei.`,
           });
         } else {
           if (moveResult.captured) {
-            soundFx.capture(activeConfig.soundEnabled);
+            if (funnyModeRef.current) {
+              soundFx.captureAttack(activeConfig.soundEnabled, moveResult.piece);
+            } else {
+              soundFx.capture(activeConfig.soundEnabled);
+            }
           } else {
             soundFx.move(activeConfig.soundEnabled);
           }
@@ -392,6 +607,22 @@ export function App() {
       setPendingMove(null);
       setOpponentSolving(null);
 
+      triggerFunnyEvent({
+        type: reason,
+        square: from,
+        piece: problem.piece,
+        color: failingColor,
+      });
+
+      // Missing a math challenge breaks that player's capture combo streak
+      if (captureStreakRef.current[failingColor] !== 0) {
+        captureStreakRef.current = {
+          ...captureStreakRef.current,
+          [failingColor]: 0,
+        };
+        setCaptureStreak({ ...captureStreakRef.current });
+      }
+
       // Broadcast to online opponent if this was our local miss/timeout
       if (activeConfig.mode === 'online' && !options?.isRemote) {
         onlineClientRef.current?.send({
@@ -407,7 +638,12 @@ export function App() {
       updatePlayerStats(failingColor, reason === 'timeout' ? 'timeout' : 'wrong');
 
       if (!passResult.ok) {
-        const over = createKingUndefendedGameOver(failingColor, reason);
+        const attackers = getCheckingAttackers(nextChess, failingColor);
+        const over = createKingUndefendedGameOver(
+          failingColor,
+          reason,
+          attackers
+        );
         setHistory((prev) => [
           ...prev,
           {
@@ -427,7 +663,14 @@ export function App() {
           },
         ]);
         setGameOver(over);
-        soundFx.gameOver(activeConfig.soundEnabled);
+        if (cutsceneTimerRef.current !== null) {
+          window.clearTimeout(cutsceneTimerRef.current);
+        }
+        cutsceneTimerRef.current = window.setTimeout(() => {
+          setShowCutscene(true);
+          soundFx.checkmateKO(activeConfig.soundEnabled);
+          cutsceneTimerRef.current = null;
+        }, 800);
         setBanner({ tone: 'danger', text: over.title });
         return;
       }
@@ -437,7 +680,7 @@ export function App() {
       fenRef.current = passResult.newFen;
 
       if (options?.isRemote) {
-        soundFx.wrong(activeConfig.soundEnabled);
+        soundFx.wrong(activeConfig.soundEnabled, funnyModeRef.current);
       }
 
       setHistory((prev) => [
@@ -498,6 +741,7 @@ export function App() {
           // Host receives guest greeting -> send welcome & start match
           if (!room || room.role !== 'host') return;
           const setup = pendingHostSetupRef.current ?? {
+            variant: activeConfig.variant,
             difficulty: activeConfig.difficulty,
             timerBaseSec: activeConfig.timerBaseSec,
           };
@@ -507,6 +751,7 @@ export function App() {
             type: 'welcome',
             hostName: room.myName,
             guestColor,
+            variant: setup.variant,
             difficulty: setup.difficulty,
             timerBaseSec: setup.timerBaseSec,
           });
@@ -523,6 +768,7 @@ export function App() {
           const nextConfig: GameConfig = {
             ...activeConfig,
             mode: 'online',
+            variant: setup.variant,
             difficulty: setup.difficulty,
             timerBaseSec: setup.timerBaseSec,
             humanColor: room.myColor,
@@ -559,6 +805,7 @@ export function App() {
           const nextConfig: GameConfig = {
             ...activeConfig,
             mode: 'online',
+            variant: msg.variant ?? 'math',
             difficulty: msg.difficulty,
             timerBaseSec: msg.timerBaseSec,
             humanColor: msg.guestColor,
@@ -599,6 +846,7 @@ export function App() {
             msg.from,
             msg.to,
             msg.promotion,
+            msg.piece,
             msg.problem,
             msg.elapsedSec,
             { isRemote: true }
@@ -712,6 +960,7 @@ export function App() {
           : req.colorChoice;
 
       pendingHostSetupRef.current = {
+        variant: req.variant,
         difficulty: req.difficulty,
         timerBaseSec: req.timerBaseSec,
       };
@@ -841,7 +1090,7 @@ export function App() {
     }
   };
 
-  // Trigger a human move attempt -> opens math challenge modal
+  // Trigger a human move attempt -> immediate in Classic mode, math challenge in Math mode
   const initiateMoveChallenge = useCallback(
     (
       from: Square,
@@ -858,6 +1107,15 @@ export function App() {
       if (!matching) return;
 
       const challengePiece: PieceType = promotion ?? piece.type;
+
+      // Classic Chess mode: execute move immediately without math!
+      if (config.variant === 'classic') {
+        setPendingPromotion(null);
+        setSelectedSquare(null);
+        commitSuccessfulMove(from, to, promotion, challengePiece);
+        return;
+      }
+
       const problem = generateMathProblem(
         challengePiece,
         config.difficulty,
@@ -888,7 +1146,15 @@ export function App() {
         problem,
       });
     },
-    [chess, config.difficulty, config.mode, config.timerBaseSec, onlineRoom?.status]
+    [
+      chess,
+      commitSuccessfulMove,
+      config.difficulty,
+      config.mode,
+      config.timerBaseSec,
+      config.variant,
+      onlineRoom?.status,
+    ]
   );
 
   const attemptMove = useCallback(
@@ -963,6 +1229,22 @@ export function App() {
 
       const promo = chosen.promotion as Exclude<PieceType, 'p' | 'k'> | undefined;
       const challengePiece: PieceType = promo ?? chosen.piece;
+
+      // In Classic mode, Bot plays directly without solving math!
+      if (config.variant === 'classic') {
+        setBotThinking(null);
+        commitSuccessfulMove(
+          chosen.from,
+          chosen.to,
+          promo,
+          challengePiece,
+          undefined,
+          undefined,
+          { isBot: true }
+        );
+        return;
+      }
+
       const problem = generateMathProblem(
         challengePiece,
         config.difficulty,
@@ -1004,12 +1286,13 @@ export function App() {
               chosen.from,
               chosen.to,
               promo,
+              challengePiece,
               problem,
               1.1,
               { isBot: true }
             );
           } else {
-            soundFx.wrong(config.soundEnabled);
+            soundFx.wrong(config.soundEnabled, funnyModeRef.current);
             commitFailedAttempt(
               chosen.from,
               chosen.to,
@@ -1037,6 +1320,7 @@ export function App() {
     config.difficulty,
     config.soundEnabled,
     config.timerBaseSec,
+    config.variant,
     fen,
     gameOver,
     isBotTurn,
@@ -1080,6 +1364,7 @@ export function App() {
     const isOnlineMe = isOnline && onlineRoom.myColor === color;
     const isActive = !gameOver && turn === color;
     const pStats = stats[color];
+    const capStreak = captureStreak[color];
     const totalAttempts = pStats.correct + pStats.wrong + pStats.timeouts;
     const accuracy =
       totalAttempts > 0 ? Math.round((pStats.correct / totalAttempts) * 100) : null;
@@ -1149,21 +1434,33 @@ export function App() {
         </div>
 
         <div className="player-strip-stats">
-          <span className="stat-chip stat-ok" title="Contas corretas">
-            <CheckCircle2 size={13} /> {pStats.correct}
-          </span>
-          <span className="stat-chip stat-bad" title="Erros e tempos esgotados">
-            <XCircle size={13} /> {pStats.wrong + pStats.timeouts}
-          </span>
-          {pStats.streak >= 2 && (
-            <span className="stat-chip stat-streak" title="Sequência de acertos">
-              <Flame size={13} /> {pStats.streak}
+          {capStreak >= 2 && (
+            <span
+              className="stat-chip stat-combo-hot"
+              title="Capturas seguidas (3 seguidas ativa COMBO!)"
+            >
+              <Flame size={13} /> x{capStreak}
             </span>
           )}
-          {accuracy !== null && (
-            <span className="stat-acc" title="Taxa de acerto">
-              {accuracy}%
-            </span>
+          {!isClassic && (
+            <>
+              <span className="stat-chip stat-ok" title="Contas corretas">
+                <CheckCircle2 size={13} /> {pStats.correct}
+              </span>
+              <span className="stat-chip stat-bad" title="Erros e tempos esgotados">
+                <XCircle size={13} /> {pStats.wrong + pStats.timeouts}
+              </span>
+              {pStats.streak >= 2 && (
+                <span className="stat-chip stat-streak" title="Sequência de acertos">
+                  <Flame size={13} /> {pStats.streak}
+                </span>
+              )}
+              {accuracy !== null && (
+                <span className="stat-acc" title="Taxa de acerto">
+                  {accuracy}%
+                </span>
+              )}
+            </>
           )}
         </div>
       </div>
@@ -1187,9 +1484,11 @@ export function App() {
             <Calculator size={20} />
           </div>
           <div>
-            <h1>Xadrez Matemático</h1>
+            <h1>{isClassic ? 'Xadrez Clássico' : 'Xadrez Matemático'}</h1>
             <span className="brand-sub">
-              Acerte a conta para mover • Errou, passa a vez
+              {isClassic
+                ? 'Regras tradicionais • Sem contas matemáticas'
+                : 'Acerte a conta para mover • Errou, passa a vez'}
             </span>
           </div>
         </div>
@@ -1227,9 +1526,21 @@ export function App() {
               {config.mode === 'bot'
                 ? `IA ${BOT_LABELS[config.botStrength]}`
                 : '2 Jogadores'}{' '}
-              • {DIFFICULTY_LABELS[config.difficulty]} • {config.timerBaseSec}s
+              •{' '}
+              {isClassic
+                ? 'Clássico'
+                : `${DIFFICULTY_LABELS[config.difficulty]} • ${config.timerBaseSec}s`}
             </span>
           )}
+
+          <button
+            type="button"
+            className={`btn btn-sm ${funnyMode ? 'btn-funny-on' : 'btn-ghost'}`}
+            onClick={() => setFunnyMode((f) => !f)}
+            title="Ativar ou desativar caretas e balões nas peças"
+          >
+            <Smile size={16} /> Caretas
+          </button>
 
           <button
             type="button"
@@ -1357,6 +1668,10 @@ export function App() {
             lastMove={lastMove}
             pendingHighlight={pendingHighlight}
             checkSquare={checkSquare}
+            pieceMoods={pieceMoods}
+            captureEffect={funnyMode ? captureEffect : null}
+            movingAnims={movingAnims}
+            isClassic={isClassic}
             disabled={boardLocked}
             onSquareClick={handleSquareClick}
             onDropMove={attemptMove}
@@ -1424,36 +1739,72 @@ export function App() {
             </div>
           )}
 
-          {/* Piece Difficulty Quick Guide */}
-          <div className="panel-card">
-            <div className="panel-header">
-              <span className="panel-title">
-                <Crown size={16} /> Escala por Peça
-              </span>
-              <span className="panel-badge">
-                {DIFFICULTY_LABELS[config.difficulty]}
-              </span>
+          {/* Piece Difficulty Quick Guide (Math) or Classic Mode Card */}
+          {isClassic ? (
+            <div className="panel-card">
+              <div className="panel-header">
+                <span className="panel-title">
+                  <Crown size={16} /> Modo Clássico
+                </span>
+                <span className="panel-badge">Sem contas</span>
+              </div>
+              <p className="modal-subtitle" style={{ marginBottom: 10 }}>
+                Jogue xadrez tradicional livremente — com caretas e golpes de
+                captura opcionais.
+              </p>
+              {config.mode !== 'online' && (
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm full-width"
+                  onClick={() => startNewGame({ ...config, variant: 'math' })}
+                >
+                  <Calculator size={15} /> Alternar para Xadrez Matemático
+                </button>
+              )}
             </div>
-            <div className="tier-mini-grid">
-              {(['p', 'n', 'b', 'r', 'k', 'q'] as PieceType[]).map((type) => {
-                const meta = PIECE_META[type];
-                return (
-                  <div key={type} className="tier-mini-item">
-                    <ChessPiece type={type} color="w" size={22} />
-                    <div className="tier-mini-info">
-                      <span className="tier-mini-name">{meta.name}</span>
-                      <span
-                        className="tier-mini-lvl"
-                        style={{ color: meta.badgeColor }}
-                      >
-                        {meta.tierLabel} • {config.timerBaseSec + meta.timeBonusSec}s
-                      </span>
+          ) : (
+            <div className="panel-card">
+              <div className="panel-header">
+                <span className="panel-title">
+                  <Crown size={16} /> Escala por Peça
+                </span>
+                <span className="panel-badge">
+                  {DIFFICULTY_LABELS[config.difficulty]}
+                </span>
+              </div>
+              <div className="tier-mini-grid">
+                {(['p', 'n', 'b', 'r', 'k', 'q'] as PieceType[]).map((type) => {
+                  const meta = PIECE_META[type];
+                  return (
+                    <div key={type} className="tier-mini-item">
+                      <ChessPiece type={type} color="w" size={22} />
+                      <div className="tier-mini-info">
+                        <span className="tier-mini-name">{meta.name}</span>
+                        <span
+                          className="tier-mini-lvl"
+                          style={{ color: meta.badgeColor }}
+                        >
+                          {meta.tierLabel} • {config.timerBaseSec + meta.timeBonusSec}s
+                        </span>
+                      </div>
                     </div>
-                  </div>
-                );
-              })}
+                  );
+                })}
+              </div>
+              {config.mode !== 'online' && (
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm full-width"
+                  style={{ marginTop: 10 }}
+                  onClick={() =>
+                    startNewGame({ ...config, variant: 'classic' })
+                  }
+                >
+                  <Crown size={15} /> Jogar Xadrez Clássico (sem contas)
+                </button>
+              )}
             </div>
-          </div>
+          )}
 
           {/* History Log */}
           <div className="panel-card history-card">
@@ -1469,8 +1820,9 @@ export function App() {
                 <div className="history-empty">
                   <BookOpen size={24} />
                   <p>
-                    Clique ou arraste uma peça no tabuleiro para iniciar o
-                    primeiro desafio matemático.
+                    {isClassic
+                      ? 'Clique ou arraste uma peça no tabuleiro para fazer o primeiro lance.'
+                      : 'Clique ou arraste uma peça no tabuleiro para iniciar o primeiro desafio matemático.'}
                   </p>
                 </div>
               ) : (
@@ -1492,12 +1844,16 @@ export function App() {
                               {PIECE_META[item.piece].name}
                               {item.isBot ? ' (Bot)' : ''}
                             </span>
-                            <span className="hist-time">{item.elapsedSec}s</span>
+                            {item.elapsedSec !== undefined && (
+                              <span className="hist-time">{item.elapsedSec}s</span>
+                            )}
                           </div>
-                          <div className="hist-math">
-                            {item.promptLabel ? `${item.promptLabel} ` : ''}
-                            {item.expression} = <strong>{item.answer}</strong>
-                          </div>
+                          {item.expression !== undefined && (
+                            <div className="hist-math">
+                              {item.promptLabel ? `${item.promptLabel} ` : ''}
+                              {item.expression} = <strong>{item.answer}</strong>
+                            </div>
+                          )}
                         </>
                       ) : (
                         <>
@@ -1567,6 +1923,7 @@ export function App() {
       {pendingPromotion && (
         <PromotionModal
           color={turn}
+          isClassic={isClassic}
           onSelect={(promoPiece) =>
             initiateMoveChallenge(
               pendingPromotion.from,
@@ -1582,11 +1939,13 @@ export function App() {
         <MathChallengeModal
           pending={pendingMove}
           soundEnabled={config.soundEnabled}
+          funnyMode={funnyMode}
           onSuccess={(elapsedSec) =>
             commitSuccessfulMove(
               pendingMove.from,
               pendingMove.to,
               pendingMove.promotion,
+              pendingMove.piece,
               pendingMove.problem,
               elapsedSec
             )
@@ -1620,6 +1979,7 @@ export function App() {
       {showOnlineModal && (
         <OnlineRoomModal
           initialJoinCode={initialInviteCode}
+          defaultVariant={config.variant}
           defaultDifficulty={config.difficulty}
           defaultTimer={config.timerBaseSec}
           roomInfo={onlineRoom}
@@ -1638,6 +1998,26 @@ export function App() {
       )}
 
       {showRules && <RulesModal onClose={() => setShowRules(false)} />}
+
+      {comboBanner && <ComboOverlay key={comboBanner.id} combo={comboBanner} />}
+
+      {gameOver && showCutscene && (
+        <GameOverCutsceneModal
+          gameOver={gameOver}
+          isOnline={config.mode === 'online' && onlineRoom !== null}
+          rematchState={onlineRoom?.rematchState}
+          onlineConnected={onlineRoom?.status === 'connected'}
+          onRematch={() => {
+            setShowCutscene(false);
+            if (config.mode === 'online' && onlineRoom) {
+              handleRequestRematch();
+            } else {
+              startNewGame(config);
+            }
+          }}
+          onDismiss={() => setShowCutscene(false)}
+        />
+      )}
     </div>
   );
 }

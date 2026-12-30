@@ -3,6 +3,7 @@ import type { PieceSymbol, Square } from 'chess.js';
 export type PlayerColor = 'w' | 'b';
 export type PieceType = PieceSymbol; // 'p' | 'n' | 'b' | 'r' | 'q' | 'k'
 export type GameMode = 'pvp' | 'bot' | 'online';
+export type ChessVariant = 'math' | 'classic';
 export type DifficultyLevel = 'facil' | 'medio' | 'dificil';
 export type BotStrength = 'iniciante' | 'intermediario' | 'forte';
 export type TimerPreset = 15 | 25 | 40;
@@ -42,6 +43,7 @@ export type OnlineMessage =
       type: 'welcome';
       hostName: string;
       guestColor: PlayerColor;
+      variant: ChessVariant;
       difficulty: DifficultyLevel;
       timerBaseSec: TimerPreset;
     }
@@ -60,9 +62,10 @@ export type OnlineMessage =
       type: 'move_committed';
       from: Square;
       to: Square;
+      piece: PieceType;
       promotion?: Exclude<PieceType, 'p' | 'k'>;
-      problem: MathProblem;
-      elapsedSec: number;
+      problem?: MathProblem;
+      elapsedSec?: number;
     }
   | {
       type: 'turn_failed';
@@ -86,6 +89,7 @@ export type OnlineMessage =
 
 export interface GameConfig {
   mode: GameMode;
+  variant: ChessVariant;
   difficulty: DifficultyLevel;
   botStrength: BotStrength;
   humanColor: PlayerColor;
@@ -132,10 +136,10 @@ export type TurnRecord =
       type: 'move';
       san: string;
       piece: PieceType;
-      expression: string;
+      expression?: string;
       promptLabel?: string;
-      answer: number;
-      elapsedSec: number;
+      answer?: number;
+      elapsedSec?: number;
       isBot?: boolean;
     }
   | {
@@ -171,11 +175,20 @@ export type GameOverReason =
   | 'fifty_move'
   | 'resign';
 
+export interface CheckingAttacker {
+  square: Square;
+  type: PieceType;
+  color: PlayerColor;
+}
+
 export interface GameOverInfo {
   winner: PlayerColor | 'draw';
   reason: GameOverReason;
   title: string;
   description: string;
+  attackers?: CheckingAttacker[];
+  loserColor?: PlayerColor;
+  stalematedColor?: PlayerColor;
 }
 
 export interface CapturedSummary {

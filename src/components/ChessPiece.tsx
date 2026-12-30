@@ -1,22 +1,210 @@
 import React from 'react';
 import type { PieceType, PlayerColor } from '../types/game';
+import type { PieceMoodState } from '../engine/pieceMoods';
 
 interface ChessPieceProps {
   type: PieceType;
   color: PlayerColor;
   size?: number | string;
   className?: string;
+  moodState?: PieceMoodState;
 }
+
+const FACE_ANCHOR: Record<PieceType, { x: number; y: number; scale: number }> = {
+  p: { x: 22.5, y: 29, scale: 0.96 },
+  r: { x: 22.5, y: 23.5, scale: 0.95 },
+  n: { x: 25, y: 25.5, scale: 0.92 },
+  b: { x: 22.5, y: 23.5, scale: 0.9 },
+  q: { x: 22.5, y: 25.5, scale: 0.96 },
+  k: { x: 22.5, y: 26.5, scale: 0.96 },
+};
+
+const PieceFaceOverlay: React.FC<{
+  type: PieceType;
+  color: PlayerColor;
+  moodState: PieceMoodState;
+}> = ({ type, color, moodState }) => {
+  const { x, y, scale } = FACE_ANCHOR[type];
+  const { mood, lookX, lookY } = moodState;
+  const px = lookX * 1.15;
+  const py = lookY * 0.95;
+  const lineInk = color === 'b' ? '#f8fafc' : '#0f172a';
+
+  return (
+    <g
+      transform={`translate(${x}, ${y}) scale(${scale})`}
+      className={`piece-face face-${mood}`}
+    >
+      {mood === 'normal' && (
+        <g opacity="0.9">
+          <circle cx="-4" cy="-1.2" r="2.1" fill="#ffffff" stroke="#0f172a" strokeWidth="0.9" />
+          <circle cx="4" cy="-1.2" r="2.1" fill="#ffffff" stroke="#0f172a" strokeWidth="0.9" />
+          <circle cx={-4 + px * 0.7} cy={-1.2 + py * 0.7} r="1" fill="#0f172a" />
+          <circle cx={4 + px * 0.7} cy={-1.2 + py * 0.7} r="1" fill="#0f172a" />
+          <path
+            d="M -2.2 2.4 Q 0 3.8 2.2 2.4"
+            fill="none"
+            stroke={lineInk}
+            strokeWidth="1.15"
+            strokeLinecap="round"
+          />
+        </g>
+      )}
+
+      {mood === 'taunt' && (
+        <g>
+          {/* Goofy winking left eye + big right eye looking at rival */}
+          <path
+            d="M -6.3 -2.2 L -2.3 -0.8 L -6.3 0.7"
+            fill="none"
+            stroke={lineInk}
+            strokeWidth="1.6"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+          <circle cx="4.2" cy="-1.2" r="2.7" fill="#ffffff" stroke="#0f172a" strokeWidth="1" />
+          <circle cx={4.2 + px} cy={-1.2 + py} r="1.25" fill="#0f172a" />
+
+          {/* Cheeky open grin + pink wagging tongue! */}
+          <path
+            d="M -4.2 2.2 Q 0 4.5 4.2 2.2"
+            fill={color === 'b' ? '#334155' : '#0f172a'}
+            stroke={lineInk}
+            strokeWidth="1.2"
+            strokeLinecap="round"
+          />
+          <g className="tongue-wag">
+            <path
+              d="M -1.4 3.2 L -1.4 6.6 Q 0.7 8.4 2.8 6.6 L 2.8 3.2 Z"
+              fill="#fb7185"
+              stroke="#881337"
+              strokeWidth="0.9"
+            />
+            <line
+              x1="0.7"
+              y1="3.4"
+              x2="0.7"
+              y2="6.3"
+              stroke="#9f1239"
+              strokeWidth="0.7"
+              strokeLinecap="round"
+            />
+          </g>
+        </g>
+      )}
+
+      {mood === 'angry' && (
+        <g>
+          {/* Intense eyes + furrowed V eyebrows */}
+          <circle cx="-4.2" cy="-0.8" r="2.4" fill="#ffffff" stroke="#0f172a" strokeWidth="1" />
+          <circle cx="4.2" cy="-0.8" r="2.4" fill="#ffffff" stroke="#0f172a" strokeWidth="1" />
+          <circle cx={-4.2 + px} cy={-0.8 + py} r="1.2" fill="#0f172a" />
+          <circle cx={4.2 + px} cy={-0.8 + py} r="1.2" fill="#0f172a" />
+          <path
+            d="M -7 -4.2 L -1.5 -2.2 M 7 -4.2 L 1.5 -2.2"
+            stroke="#ef4444"
+            strokeWidth="1.8"
+            strokeLinecap="round"
+          />
+          {/* Grumpy clenched teeth / smirk */}
+          <rect
+            x="-3.6"
+            y="2.4"
+            width="7.2"
+            height="2.7"
+            rx="1.1"
+            fill="#ffffff"
+            stroke="#0f172a"
+            strokeWidth="1"
+          />
+          <line x1="-1.2" y1="2.4" x2="-1.2" y2="5.1" stroke="#0f172a" strokeWidth="0.75" />
+          <line x1="1.2" y1="2.4" x2="1.2" y2="5.1" stroke="#0f172a" strokeWidth="0.75" />
+        </g>
+      )}
+
+      {mood === 'scared' && (
+        <g>
+          {/* Huge panicked eyes + tiny pupils */}
+          <circle cx="-4.2" cy="-1.2" r="3.1" fill="#ffffff" stroke="#0f172a" strokeWidth="1" />
+          <circle cx="4.2" cy="-1.2" r="3.1" fill="#ffffff" stroke="#0f172a" strokeWidth="1" />
+          <circle cx={-4.2 + px * 0.9} cy={-1.2 + py * 0.9} r="0.95" fill="#0f172a" />
+          <circle cx={4.2 + px * 0.9} cy={-1.2 + py * 0.9} r="0.95" fill="#0f172a" />
+          {/* Screaming O-mouth */}
+          <ellipse
+            cx="0"
+            cy="4.1"
+            rx="2.3"
+            ry="2.6"
+            fill={color === 'b' ? '#f8fafc' : '#1e293b'}
+            stroke="#0f172a"
+            strokeWidth="0.9"
+          />
+          {/* Blue cold sweat drop */}
+          <path
+            d="M 8.2 -4.8 Q 10.2 -2 8.2 -0.6 Q 6.2 -2 8.2 -4.8 Z"
+            fill="#38bdf8"
+            stroke="#0369a1"
+            strokeWidth="0.7"
+            className="sweat-drop"
+          />
+        </g>
+      )}
+
+      {mood === 'dizzy' && (
+        <g>
+          {/* X_X knocked-out cartoon eyes */}
+          <circle cx="-4.2" cy="-1" r="2.6" fill="#fef08a" stroke="#0f172a" strokeWidth="0.95" />
+          <circle cx="4.2" cy="-1" r="2.6" fill="#fef08a" stroke="#0f172a" strokeWidth="0.95" />
+          <path
+            d="M -5.5 -2.3 L -2.9 0.3 M -2.9 -2.3 L -5.5 0.3 M 2.9 -2.3 L 5.5 0.3 M 5.5 -2.3 L 2.9 0.3"
+            stroke="#0f172a"
+            strokeWidth="1.25"
+            strokeLinecap="round"
+          />
+          {/* Wavy confused mouth */}
+          <path
+            d="M -3.8 3.6 Q -1.9 2.2 0 3.6 Q 1.9 5 3.8 3.6"
+            fill="none"
+            stroke={lineInk}
+            strokeWidth="1.35"
+            strokeLinecap="round"
+          />
+        </g>
+      )}
+
+      {mood === 'cool' && (
+        <g>
+          {/* Deal-with-it sunglasses! */}
+          <rect x="-7.4" y="-3.2" width="6.2" height="3.8" rx="1" fill="#0f172a" stroke="#f8fafc" strokeWidth="0.75" />
+          <rect x="1.2" y="-3.2" width="6.2" height="3.8" rx="1" fill="#0f172a" stroke="#f8fafc" strokeWidth="0.75" />
+          <line x1="-1.2" y1="-1.5" x2="1.2" y2="-1.5" stroke={lineInk} strokeWidth="1.3" />
+          {/* White lens glint */}
+          <line x1="-6" y1="-2.5" x2="-4.6" y2="-0.4" stroke="#ffffff" strokeWidth="0.9" strokeLinecap="round" opacity="0.9" />
+          <line x1="2.6" y1="-2.5" x2="4" y2="-0.4" stroke="#ffffff" strokeWidth="0.9" strokeLinecap="round" opacity="0.9" />
+          {/* Confident grin */}
+          <path
+            d="M -3.2 2.6 Q 0.4 5.2 3.8 2.2"
+            fill="none"
+            stroke={lineInk}
+            strokeWidth="1.45"
+            strokeLinecap="round"
+          />
+        </g>
+      )}
+    </g>
+  );
+};
 
 /**
  * Crisp Staunton-inspired SVG chess pieces with high contrast
- * for both light and dark board squares.
+ * and optional expressive cartoon faces.
  */
 export const ChessPiece: React.FC<ChessPieceProps> = ({
   type,
   color,
   size = '100%',
   className = '',
+  moodState,
 }) => {
   const isWhite = color === 'w';
   const fill = isWhite ? '#fbf8f1' : '#1b202b';
@@ -82,12 +270,14 @@ export const ChessPiece: React.FC<ChessPieceProps> = ({
             <path d="M9 36c3.39-.97 10.11.43 13.5-2 3.39 2.43 10.11 1.03 13.5 2 0 0 1.65.54 3 2-.68.97-1.65.99-3 .5-3.39-.97-10.11.46-13.5-1-3.39 1.46-10.11.03-13.5 1-1.354.49-2.323.47-3-.5 1.354-1.94 3-2 3-2z" />
             <path d="M15 32c2.5 2.5 12.5 2.5 15 0 .5-1.5 0-2 0-2 0-2.5-2.5-4-2.5-4 5.5-1.5 6-11.5-5-15.5-11 4-10.5 14-5 15.5 0 0-2.5 1.5-2.5 4 0 0-.5.5 0 2z" />
             <circle cx="22.5" cy="8" r="2.5" />
-            <path
-              d="M17.5 26h10M15 30h15m-7.5-14.5v5M20 18h5"
-              fill="none"
-              stroke={accent}
-              strokeWidth="1.4"
-            />
+            {!moodState && (
+              <path
+                d="M17.5 26h10M15 30h15m-7.5-14.5v5M20 18h5"
+                fill="none"
+                stroke={accent}
+                strokeWidth="1.4"
+              />
+            )}
           </>
         )}
 
@@ -123,6 +313,10 @@ export const ChessPiece: React.FC<ChessPieceProps> = ({
           </>
         )}
       </g>
+
+      {moodState && (
+        <PieceFaceOverlay type={type} color={color} moodState={moodState} />
+      )}
     </svg>
   );
 };

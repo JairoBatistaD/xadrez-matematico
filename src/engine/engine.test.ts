@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { Chess } from 'chess.js';
 import {
+  evaluateGameOver,
   getCapturedPieces,
+  getCheckingAttackers,
   passTurnInFen,
   tryPassTurn,
 } from './chessEngine';
@@ -15,6 +17,7 @@ import {
   generateRoomCode,
   normalizeRoomCode,
 } from './onlineRoom';
+import { computeBoardMoods } from './pieceMoods';
 // @ts-expect-error ESM server module
 import { createGameServer } from '../../server.mjs';
 import type { DifficultyLevel, PieceType } from '../types/game';
@@ -209,5 +212,63 @@ describe('onlineRoom utilities', () => {
     await new Promise<void>((resolve) =>
       wss.close(() => httpServer.close(() => resolve()))
     );
+  });
+});
+
+describe('pieceMoods funny proximity reactions', () => {
+  it('makes adjacent opposing pieces pull silly/angry faces looking at each other', () => {
+    const chess = new Chess();
+    chess.move('e4');
+    chess.move('e5'); // e4 and e5 face each other vertically
+    const moods = computeBoardMoods(chess, 'w', null);
+    const e4Mood = moods.get('e4');
+    const e5Mood = moods.get('e5');
+    expect(e4Mood).toBeDefined();
+    expect(e5Mood).toBeDefined();
+    expect(['taunt', 'angry']).toContain(e4Mood!.mood);
+    expect(['taunt', 'angry']).toContain(e5Mood!.mood);
+    expect(e4Mood!.lookY).toBe(-1); // looking up at e5
+    expect(e5Mood!.lookY).toBe(1); // looking down at e4
+  });
+
+  it('makes king panic when in check and failing piece go dizzy on miss', () => {
+    const chess = new Chess();
+    chess.move('f3');
+    chess.move('e5');
+    chess.move('a3');
+    chess.move('Qh4+');
+    const moods = computeBoardMoods(chess, 'w', {
+      id: 1,
+      type: 'miss',
+      square: 'g2',
+      piece: 'p',
+      color: 'w',
+    });
+    expect(moods.get('e1')?.mood).toBe('scared');
+    expect(moods.get('g2')?.mood).toBe('dizzy');
+  });
+
+  it('identifies the exact checking attackers on checkmate and detects stalemate', () => {
+    // Scholar's mate: White Queen on f7 delivers checkmate to Black King on e8
+    const mateChess = new Chess();
+    mateChess.move('e4');
+    mateChess.move('e5');
+    mateChess.move('Qh5');
+    mateChess.move('Nc6');
+    mateChess.move('Bc4');
+    mateChess.move('Nf6');
+    mateChess.move('Qxf7#');
+    const mateOver = evaluateGameOver(mateChess);
+    expect(mateOver?.reason).toBe('checkmate');
+    expect(mateOver?.attackers).toEqual([
+      { square: 'f7', type: 'q', color: 'w' },
+    ]);
+    expect(getCheckingAttackers(mateChess, 'b')).toHaveLength(1);
+
+    // Classic stalemate: Black King on a8, White Queen on b6, White King on c7 (Black to move)
+    const staleChess = new Chess('k7/2K5/1Q6/8/8/8/8/8 b - - 0 1');
+    const staleOver = evaluateGameOver(staleChess);
+    expect(staleOver?.reason).toBe('stalemate');
+    expect(staleOver?.stalematedColor).toBe('b');
   });
 });
