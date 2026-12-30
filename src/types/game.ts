@@ -1,0 +1,108 @@
+import type { PieceSymbol, Square } from 'chess.js';
+
+export type PlayerColor = 'w' | 'b';
+export type PieceType = PieceSymbol; // 'p' | 'n' | 'b' | 'r' | 'q' | 'k'
+export type GameMode = 'pvp' | 'bot';
+export type DifficultyLevel = 'facil' | 'medio' | 'dificil';
+export type BotStrength = 'iniciante' | 'intermediario' | 'forte';
+export type TimerPreset = 15 | 25 | 40;
+
+export interface GameConfig {
+  mode: GameMode;
+  difficulty: DifficultyLevel;
+  botStrength: BotStrength;
+  humanColor: PlayerColor;
+  timerBaseSec: TimerPreset;
+  autoFlipPvp: boolean;
+  soundEnabled: boolean;
+}
+
+export interface MathProblem {
+  promptLabel?: string;
+  expression: string;
+  answer: number;
+  piece: PieceType;
+  pieceTier: 1 | 2 | 3 | 4;
+  complexity: number; // 1..6
+  timeLimitSec: number;
+}
+
+export interface PendingMove {
+  from: Square;
+  to: Square;
+  piece: PieceType;
+  color: PlayerColor;
+  promotion?: Exclude<PieceType, 'p' | 'k'>;
+  isCapture: boolean;
+  wasInCheck: boolean;
+  problem: MathProblem;
+}
+
+export interface BotThinkingState {
+  phase: 'choosing' | 'solving' | 'missed' | 'solved';
+  piece?: PieceType;
+  from?: Square;
+  to?: Square;
+  problem?: MathProblem;
+  botAnswer?: number;
+}
+
+export type TurnRecord =
+  | {
+      id: number;
+      moveNumber: number;
+      color: PlayerColor;
+      type: 'move';
+      san: string;
+      piece: PieceType;
+      expression: string;
+      promptLabel?: string;
+      answer: number;
+      elapsedSec: number;
+      isBot?: boolean;
+    }
+  | {
+      id: number;
+      moveNumber: number;
+      color: PlayerColor;
+      type: 'miss' | 'timeout';
+      attemptedFrom: Square;
+      attemptedTo: Square;
+      piece: PieceType;
+      expression: string;
+      promptLabel?: string;
+      expectedAnswer: number;
+      givenAnswer?: string;
+      isBot?: boolean;
+      causedKingLoss?: boolean;
+    };
+
+export interface PlayerStats {
+  correct: number;
+  wrong: number;
+  timeouts: number;
+  streak: number;
+  bestStreak: number;
+}
+
+export type GameOverReason =
+  | 'checkmate'
+  | 'king_undefended'
+  | 'stalemate'
+  | 'threefold'
+  | 'insufficient'
+  | 'fifty_move'
+  | 'resign';
+
+export interface GameOverInfo {
+  winner: PlayerColor | 'draw';
+  reason: GameOverReason;
+  title: string;
+  description: string;
+}
+
+export interface CapturedSummary {
+  capturedByWhite: PieceType[];
+  capturedByBlack: PieceType[];
+  materialDiff: number; // positive = White leads, negative = Black leads
+}
