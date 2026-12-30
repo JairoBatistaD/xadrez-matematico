@@ -175,6 +175,17 @@ export const soundFx = {
     playTone(880 + pitchBoost, 0.34, 'triangle', 0.16, 0.26);
     playTone(1108.73 + pitchBoost, 0.32, 'sine', 0.1, 0.28);
   },
+  matchStart(enabled: boolean) {
+    if (!enabled) return;
+    // Arcade "READY... FIGHT!" countdown beeps + energetic launch chord!
+    playTone(440, 0.12, 'triangle', 0.11, 0.05);
+    playTone(554.37, 0.12, 'triangle', 0.11, 0.42);
+    // Launch slam right at "VALENDO!" (~780ms)
+    playTone(130.81, 0.28, 'sawtooth', 0.12, 0.78);
+    playTone(523.25, 0.26, 'triangle', 0.14, 0.78);
+    playTone(659.25, 0.28, 'triangle', 0.13, 0.82);
+    playTone(783.99, 0.38, 'sine', 0.14, 0.86);
+  },
   drown(enabled: boolean) {
     if (!enabled) return;
     // Cartoon underwater bubbling glub-glub sound

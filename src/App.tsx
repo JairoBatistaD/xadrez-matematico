@@ -73,6 +73,10 @@ import {
 } from './components/ComboOverlay';
 import { GameOverCutsceneModal } from './components/GameOverCutsceneModal';
 import { StartModeModal } from './components/StartModeModal';
+import {
+  MatchStartOverlay,
+  type MatchStartBannerState,
+} from './components/MatchStartOverlay';
 import { ChessPiece } from './components/ChessPiece';
 import { MathChallengeModal } from './components/MathChallengeModal';
 import { PromotionModal } from './components/PromotionModal';
@@ -165,6 +169,8 @@ export function App() {
     b: 0,
   });
   const [comboBanner, setComboBanner] = useState<ComboBannerState | null>(null);
+  const [matchStartBanner, setMatchStartBanner] =
+    useState<MatchStartBannerState | null>(null);
 
   const recordIdRef = useRef<number>(1);
   const funnyTimerRef = useRef<number | null>(null);
@@ -172,6 +178,7 @@ export function App() {
   const captureDelayTimerRef = useRef<number | null>(null);
   const moveAnimTimerRef = useRef<number | null>(null);
   const comboTimerRef = useRef<number | null>(null);
+  const matchStartTimerRef = useRef<number | null>(null);
   const cutsceneTimerRef = useRef<number | null>(null);
   const captureStreakRef = useRef<Record<PlayerColor, number>>({ w: 0, b: 0 });
   const funnyModeRef = useRef<boolean>(funnyMode);
@@ -201,6 +208,31 @@ export function App() {
       comboTimerRef.current = null;
     }, 2400);
   }, []);
+
+  const triggerMatchStart = useCallback(
+    (
+      variant: GameConfig['variant'],
+      mode: GameConfig['mode'],
+      subtitle = 'BRANCAS COMEÇAM!',
+      soundOn = configRef.current.soundEnabled
+    ) => {
+      if (matchStartTimerRef.current !== null) {
+        window.clearTimeout(matchStartTimerRef.current);
+      }
+      setMatchStartBanner({
+        id: Date.now(),
+        variant,
+        mode,
+        subtitle,
+      });
+      soundFx.matchStart(soundOn);
+      matchStartTimerRef.current = window.setTimeout(() => {
+        setMatchStartBanner(null);
+        matchStartTimerRef.current = null;
+      }, 2050);
+    },
+    []
+  );
 
   const triggerCaptureEffect = useCallback(
     (fx: Omit<CaptureEffect, 'id'>) => {
@@ -386,8 +418,16 @@ export function App() {
       resetBoardState(newConfig.mode === 'bot' ? newConfig.humanColor : 'w');
       setBanner(null);
       setShowSetup(false);
+      triggerMatchStart(
+        newConfig.variant,
+        newConfig.mode,
+        newConfig.mode === 'bot' && newConfig.humanColor === 'b'
+          ? 'BOT COMEÇA DE BRANCAS!'
+          : 'BRANCAS COMEÇAM!',
+        newConfig.soundEnabled
+      );
     },
-    [disconnectOnline, resetBoardState]
+    [disconnectOnline, resetBoardState, triggerMatchStart]
   );
 
   const commitSuccessfulMove = useCallback(
@@ -786,7 +826,12 @@ export function App() {
             tone: 'success',
             text: `${connectedRoom.opponentName} entrou na sala ${room.code}! Partida iniciada.`,
           });
-          soundFx.correct(activeConfig.soundEnabled);
+          triggerMatchStart(
+            nextConfig.variant,
+            'online',
+            `${room.myName.toUpperCase()} VS ${connectedRoom.opponentName.toUpperCase()}`,
+            activeConfig.soundEnabled
+          );
           break;
         }
 
@@ -823,7 +868,12 @@ export function App() {
             tone: 'success',
             text: `Conectado à sala ${room.code} contra ${connectedRoom.opponentName}! Você joga de ${colorNamePt(msg.guestColor)}.`,
           });
-          soundFx.correct(activeConfig.soundEnabled);
+          triggerMatchStart(
+            nextConfig.variant,
+            'online',
+            `${connectedRoom.opponentName.toUpperCase()} VS ${room.myName.toUpperCase()}`,
+            activeConfig.soundEnabled
+          );
           break;
         }
 
@@ -912,7 +962,12 @@ export function App() {
             tone: 'success',
             text: `Revanche iniciada! Agora você joga de ${colorNamePt(nextMyColor)}.`,
           });
-          soundFx.correct(activeConfig.soundEnabled);
+          triggerMatchStart(
+            activeConfig.variant,
+            'online',
+            `REVANCHE! VOCÊ É ${colorNamePt(nextMyColor).toUpperCase()}`,
+            activeConfig.soundEnabled
+          );
           break;
         }
       }
@@ -1075,6 +1130,12 @@ export function App() {
         tone: 'success',
         text: `Revanche iniciada! Agora você joga de ${colorNamePt(nextMyColor)}.`,
       });
+      triggerMatchStart(
+        configRef.current.variant,
+        'online',
+        `REVANCHE! VOCÊ É ${colorNamePt(nextMyColor).toUpperCase()}`,
+        configRef.current.soundEnabled
+      );
       return;
     }
 
@@ -2021,6 +2082,10 @@ export function App() {
       )}
 
       {comboBanner && <ComboOverlay key={comboBanner.id} combo={comboBanner} />}
+
+      {matchStartBanner && (
+        <MatchStartOverlay key={matchStartBanner.id} start={matchStartBanner} />
+      )}
 
       {gameOver && showCutscene && (
         <GameOverCutsceneModal
