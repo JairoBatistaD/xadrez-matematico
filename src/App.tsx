@@ -4,12 +4,16 @@ import {
   Bot,
   BookOpen,
   Calculator,
+  Check,
   CheckCircle2,
+  Copy,
   Crown,
   Flame,
   Flag,
+  Globe,
   HelpCircle,
   History,
+  LogOut,
   RefreshCw,
   RotateCw,
   Settings2,
@@ -18,12 +22,18 @@ import {
   User,
   Volume2,
   VolumeX,
+  Wifi,
+  WifiOff,
   XCircle,
+  Zap,
 } from 'lucide-react';
 import type {
   BotThinkingState,
   GameConfig,
   GameOverInfo,
+  OnlineMessage,
+  OnlineRoomInfo,
+  OpponentSolvingState,
   PendingMove,
   PieceType,
   PlayerColor,
@@ -44,6 +54,13 @@ import {
 } from './engine/chessEngine';
 import { PIECE_META, generateMathProblem } from './engine/mathGenerator';
 import { chooseBotMove, simulateBotMathSolve } from './engine/chessAI';
+import {
+  OnlineRoomClient,
+  buildInviteUrl,
+  clearInviteCodeFromUrl,
+  generateRoomCode,
+  readInviteCodeFromUrl,
+} from './engine/onlineRoom';
 import { soundFx } from './engine/sound';
 import { ChessBoard } from './components/ChessBoard';
 import { ChessPiece } from './components/ChessPiece';
@@ -51,6 +68,10 @@ import { MathChallengeModal } from './components/MathChallengeModal';
 import { PromotionModal } from './components/PromotionModal';
 import { SetupModal } from './components/SetupModal';
 import { RulesModal } from './components/RulesModal';
+import {
+  OnlineRoomModal,
+  type HostRoomRequest,
+} from './components/OnlineRoomModal';
 
 const INITIAL_FEN = new Chess().fen();
 
@@ -95,6 +116,8 @@ export function App() {
   } | null>(null);
   const [pendingMove, setPendingMove] = useState<PendingMove | null>(null);
   const [botThinking, setBotThinking] = useState<BotThinkingState | null>(null);
+  const [opponentSolving, setOpponentSolving] =
+    useState<OpponentSolvingState | null>(null);
   const [history, setHistory] = useState<TurnRecord[]>([]);
   const [stats, setStats] = useState<Record<PlayerColor, PlayerStats>>(
     EMPTY_STATS
@@ -105,6 +128,17 @@ export function App() {
     text: string;
   } | null>(null);
 
+  // Online 1v1 state
+  const [onlineRoom, setOnlineRoom] = useState<OnlineRoomInfo | null>(null);
+  const [onlineError, setOnlineError] = useState<string | null>(null);
+  const [initialInviteCode, setInitialInviteCode] = useState<string | null>(
+    () => readInviteCodeFromUrl()
+  );
+  const [showOnlineModal, setShowOnlineModal] = useState<boolean>(
+    () => readInviteCodeFromUrl() !== null
+  );
+  const [copiedRoomLink, setCopiedRoomLink] = useState<boolean>(false);
+
   const [showSetup, setShowSetup] = useState<boolean>(false);
   const [showRules, setShowRules] = useState<boolean>(false);
 
@@ -113,6 +147,36 @@ export function App() {
     new Map([[getPositionKey(INITIAL_FEN), 1]])
   );
   const historyEndRef = useRef<HTMLDivElement>(null);
+
+  // Refs for stable access inside WebRTC callbacks
+  const onlineClientRef = useRef<OnlineRoomClient | null>(null);
+  const onlineRoomRef = useRef<OnlineRoomInfo | null>(null);
+  const fenRef = useRef<string>(fen);
+  const configRef = useRef<GameConfig>(config);
+  const pendingHostSetupRef = useRef<{
+    difficulty: GameConfig['difficulty'];
+    timerBaseSec: GameConfig['timerBaseSec'];
+  } | null>(null);
+
+  useEffect(() => {
+    onlineRoomRef.current = onlineRoom;
+  }, [onlineRoom]);
+
+  useEffect(() => {
+    fenRef.current = fen;
+  }, [fen]);
+
+  useEffect(() => {
+    configRef.current = config;
+  }, [config]);
+
+  // Cleanup WebRTC peer on unmount
+  useEffect(() => {
+    return () => {
+      onlineClientRef.current?.destroy();
+      onlineClientRef.current = null;
+    };
+  }, []);
 
   const chess = useMemo(() => new Chess(fen), [fen]);
   const turn = chess.turn();
@@ -123,10 +187,19 @@ export function App() {
   const isBotTurn =
     config.mode === 'bot' && !gameOver && turn !== config.humanColor;
 
+  const isOnlineBlocked =
+    config.mode === 'online' &&
+    (!onlineRoom ||
+      onlineRoom.status !== 'connected' ||
+      turn !== onlineRoom.myColor);
+
+  const boardLocked =
+    isBotTurn || isOnlineBlocked || Boolean(pendingMove) || Boolean(gameOver);
+
   const legalMoves = useMemo(() => {
-    if (!selectedSquare || isBotTurn || pendingMove || gameOver) return [];
+    if (!selectedSquare || boardLocked) return [];
     return getLegalMovesForSquare(chess, selectedSquare);
-  }, [chess, selectedSquare, isBotTurn, pendingMove, gameOver]);
+  }, [chess, selectedSquare, boardLocked]);
 
   // Auto-scroll move history
   useEffect(() => {
@@ -169,24 +242,46 @@ export function App() {
     []
   );
 
-  const startNewGame = useCallback((newConfig: GameConfig) => {
+  const resetBoardState = useCallback((nextOrientation: PlayerColor) => {
     const freshFen = new Chess().fen();
-    setConfig(newConfig);
     setFen(freshFen);
-    setOrientation(newConfig.mode === 'bot' ? newConfig.humanColor : 'w');
+    fenRef.current = freshFen;
+    setOrientation(nextOrientation);
     setSelectedSquare(null);
     setLastMove(null);
     setPendingPromotion(null);
     setPendingMove(null);
     setBotThinking(null);
+    setOpponentSolving(null);
     setHistory([]);
     setStats(EMPTY_STATS());
     setGameOver(null);
-    setBanner(null);
-    setShowSetup(false);
     recordIdRef.current = 1;
     positionCountsRef.current = new Map([[getPositionKey(freshFen), 1]]);
   }, []);
+
+  const disconnectOnline = useCallback(() => {
+    onlineClientRef.current?.destroy();
+    onlineClientRef.current = null;
+    setOnlineRoom(null);
+    onlineRoomRef.current = null;
+    setOpponentSolving(null);
+    setOnlineError(null);
+  }, []);
+
+  const startNewGame = useCallback(
+    (newConfig: GameConfig) => {
+      if (newConfig.mode !== 'online') {
+        disconnectOnline();
+      }
+      setConfig(newConfig);
+      configRef.current = newConfig;
+      resetBoardState(newConfig.mode === 'bot' ? newConfig.humanColor : 'w');
+      setBanner(null);
+      setShowSetup(false);
+    },
+    [disconnectOnline, resetBoardState]
+  );
 
   const commitSuccessfulMove = useCallback(
     (
@@ -195,9 +290,10 @@ export function App() {
       promotion: Exclude<PieceType, 'p' | 'k'> | undefined,
       problem: PendingMove['problem'],
       elapsedSec: number,
-      isBot = false
+      options?: { isBot?: boolean; isRemote?: boolean }
     ) => {
-      const nextChess = new Chess(fen);
+      const activeConfig = configRef.current;
+      const nextChess = new Chess(fenRef.current);
       const movingColor = nextChess.turn();
       const fullmoveNum = nextChess.moveNumber();
       const moveResult = nextChess.move({
@@ -211,9 +307,23 @@ export function App() {
       const nextFen = nextChess.fen();
       recordPosition(nextFen);
       setFen(nextFen);
+      fenRef.current = nextFen;
       setLastMove({ from, to });
       setSelectedSquare(null);
       setPendingMove(null);
+      setOpponentSolving(null);
+
+      // Broadcast to online opponent if this was our local move
+      if (activeConfig.mode === 'online' && !options?.isRemote) {
+        onlineClientRef.current?.send({
+          type: 'move_committed',
+          from,
+          to,
+          promotion,
+          problem,
+          elapsedSec,
+        });
+      }
 
       updatePlayerStats(movingColor, 'correct');
 
@@ -230,44 +340,37 @@ export function App() {
           promptLabel: problem.promptLabel,
           answer: problem.answer,
           elapsedSec,
-          isBot,
+          isBot: options?.isBot,
         },
       ]);
 
       const over = evaluateGameOver(nextChess, positionCountsRef.current);
       if (over) {
         setGameOver(over);
-        soundFx.gameOver(config.soundEnabled);
+        soundFx.gameOver(activeConfig.soundEnabled);
         setBanner({ tone: 'success', text: over.title });
       } else {
         if (nextChess.inCheck()) {
-          soundFx.check(config.soundEnabled);
+          soundFx.check(activeConfig.soundEnabled);
           setBanner({
             tone: 'danger',
             text: `Xeque em ${colorNamePt(nextChess.turn())}! Acerte a próxima conta para salvar o Rei.`,
           });
         } else {
           if (moveResult.captured) {
-            soundFx.capture(config.soundEnabled);
+            soundFx.capture(activeConfig.soundEnabled);
           } else {
-            soundFx.move(config.soundEnabled);
+            soundFx.move(activeConfig.soundEnabled);
           }
           setBanner(null);
         }
 
-        if (config.mode === 'pvp' && config.autoFlipPvp) {
+        if (activeConfig.mode === 'pvp' && activeConfig.autoFlipPvp) {
           setOrientation(nextChess.turn());
         }
       }
     },
-    [
-      config.autoFlipPvp,
-      config.mode,
-      config.soundEnabled,
-      fen,
-      recordPosition,
-      updatePlayerStats,
-    ]
+    [recordPosition, updatePlayerStats]
   );
 
   const commitFailedAttempt = useCallback(
@@ -277,19 +380,33 @@ export function App() {
       problem: PendingMove['problem'],
       reason: 'miss' | 'timeout',
       givenAnswer?: string,
-      isBot = false
+      options?: { isBot?: boolean; isRemote?: boolean }
     ) => {
-      const nextChess = new Chess(fen);
+      const activeConfig = configRef.current;
+      const nextChess = new Chess(fenRef.current);
       const failingColor = nextChess.turn();
       const fullmoveNum = nextChess.moveNumber();
       const passResult = tryPassTurn(nextChess);
 
       setSelectedSquare(null);
       setPendingMove(null);
+      setOpponentSolving(null);
+
+      // Broadcast to online opponent if this was our local miss/timeout
+      if (activeConfig.mode === 'online' && !options?.isRemote) {
+        onlineClientRef.current?.send({
+          type: 'turn_failed',
+          from,
+          to,
+          problem,
+          reason,
+          givenAnswer,
+        });
+      }
+
       updatePlayerStats(failingColor, reason === 'timeout' ? 'timeout' : 'wrong');
 
       if (!passResult.ok) {
-        // Player was in check and missed -> King undefended, opponent wins!
         const over = createKingUndefendedGameOver(failingColor, reason);
         setHistory((prev) => [
           ...prev,
@@ -305,19 +422,23 @@ export function App() {
             promptLabel: problem.promptLabel,
             expectedAnswer: problem.answer,
             givenAnswer,
-            isBot,
+            isBot: options?.isBot,
             causedKingLoss: true,
           },
         ]);
         setGameOver(over);
-        soundFx.gameOver(config.soundEnabled);
+        soundFx.gameOver(activeConfig.soundEnabled);
         setBanner({ tone: 'danger', text: over.title });
         return;
       }
 
-      // Valid pass-turn!
       recordPosition(passResult.newFen);
       setFen(passResult.newFen);
+      fenRef.current = passResult.newFen;
+
+      if (options?.isRemote) {
+        soundFx.wrong(activeConfig.soundEnabled);
+      }
 
       setHistory((prev) => [
         ...prev,
@@ -333,17 +454,24 @@ export function App() {
           promptLabel: problem.promptLabel,
           expectedAnswer: problem.answer,
           givenAnswer,
-          isBot,
+          isBot: options?.isBot,
         },
       ]);
 
       const over = evaluateGameOver(nextChess, positionCountsRef.current);
       if (over) {
         setGameOver(over);
-        soundFx.gameOver(config.soundEnabled);
+        soundFx.gameOver(activeConfig.soundEnabled);
         setBanner({ tone: 'info', text: over.title });
       } else {
-        const who = isBot ? 'O Bot' : colorNamePt(failingColor);
+        const room = onlineRoomRef.current;
+        const who = options?.isBot
+          ? 'O Bot'
+          : activeConfig.mode === 'online' && room
+            ? options?.isRemote
+              ? room.opponentName
+              : room.myName
+            : colorNamePt(failingColor);
         const why =
           reason === 'timeout' ? 'estourou o tempo' : 'errou a conta';
         setBanner({
@@ -351,20 +479,367 @@ export function App() {
           text: `${who} ${why} (${problem.expression} = ${problem.answer}) e passou a vez!`,
         });
 
-        if (config.mode === 'pvp' && config.autoFlipPvp) {
+        if (activeConfig.mode === 'pvp' && activeConfig.autoFlipPvp) {
           setOrientation(nextChess.turn());
         }
       }
     },
+    [recordPosition, updatePlayerStats]
+  );
+
+  // Incoming WebRTC message handler
+  const handleOnlineMessage = useCallback(
+    (msg: OnlineMessage) => {
+      const room = onlineRoomRef.current;
+      const activeConfig = configRef.current;
+
+      switch (msg.type) {
+        case 'hello': {
+          // Host receives guest greeting -> send welcome & start match
+          if (!room || room.role !== 'host') return;
+          const setup = pendingHostSetupRef.current ?? {
+            difficulty: activeConfig.difficulty,
+            timerBaseSec: activeConfig.timerBaseSec,
+          };
+          const guestColor = opponentColor(room.myColor);
+
+          onlineClientRef.current?.send({
+            type: 'welcome',
+            hostName: room.myName,
+            guestColor,
+            difficulty: setup.difficulty,
+            timerBaseSec: setup.timerBaseSec,
+          });
+
+          const connectedRoom: OnlineRoomInfo = {
+            ...room,
+            status: 'connected',
+            opponentName: msg.name || 'Desafiante',
+            rematchState: 'none',
+          };
+          setOnlineRoom(connectedRoom);
+          onlineRoomRef.current = connectedRoom;
+
+          const nextConfig: GameConfig = {
+            ...activeConfig,
+            mode: 'online',
+            difficulty: setup.difficulty,
+            timerBaseSec: setup.timerBaseSec,
+            humanColor: room.myColor,
+          };
+          setConfig(nextConfig);
+          configRef.current = nextConfig;
+          resetBoardState(room.myColor);
+          setShowOnlineModal(false);
+          setShowSetup(false);
+          setBanner({
+            tone: 'success',
+            text: `${connectedRoom.opponentName} entrou na sala ${room.code}! Partida iniciada.`,
+          });
+          soundFx.correct(activeConfig.soundEnabled);
+          break;
+        }
+
+        case 'welcome': {
+          // Guest receives host config -> start match
+          if (!room || room.role !== 'guest') return;
+          clearInviteCodeFromUrl();
+          setInitialInviteCode(null);
+
+          const connectedRoom: OnlineRoomInfo = {
+            ...room,
+            status: 'connected',
+            myColor: msg.guestColor,
+            opponentName: msg.hostName || 'Anfitrião',
+            rematchState: 'none',
+          };
+          setOnlineRoom(connectedRoom);
+          onlineRoomRef.current = connectedRoom;
+
+          const nextConfig: GameConfig = {
+            ...activeConfig,
+            mode: 'online',
+            difficulty: msg.difficulty,
+            timerBaseSec: msg.timerBaseSec,
+            humanColor: msg.guestColor,
+          };
+          setConfig(nextConfig);
+          configRef.current = nextConfig;
+          resetBoardState(msg.guestColor);
+          setShowOnlineModal(false);
+          setShowSetup(false);
+          setBanner({
+            tone: 'success',
+            text: `Conectado à sala ${room.code} contra ${connectedRoom.opponentName}! Você joga de ${colorNamePt(msg.guestColor)}.`,
+          });
+          soundFx.correct(activeConfig.soundEnabled);
+          break;
+        }
+
+        case 'room_full': {
+          disconnectOnline();
+          setOnlineError('Esta sala já está cheia (2 jogadores conectados).');
+          setShowOnlineModal(true);
+          break;
+        }
+
+        case 'solving_start': {
+          setOpponentSolving({
+            piece: msg.piece,
+            from: msg.from,
+            to: msg.to,
+            expression: msg.expression,
+            promptLabel: msg.promptLabel,
+          });
+          break;
+        }
+
+        case 'move_committed': {
+          commitSuccessfulMove(
+            msg.from,
+            msg.to,
+            msg.promotion,
+            msg.problem,
+            msg.elapsedSec,
+            { isRemote: true }
+          );
+          break;
+        }
+
+        case 'turn_failed': {
+          commitFailedAttempt(
+            msg.from,
+            msg.to,
+            msg.problem,
+            msg.reason,
+            msg.givenAnswer,
+            { isRemote: true }
+          );
+          break;
+        }
+
+        case 'resign': {
+          const winner = opponentColor(msg.color);
+          setOpponentSolving(null);
+          setGameOver({
+            winner,
+            reason: 'resign',
+            title: `${colorNamePt(winner)} vencem por desistência`,
+            description: `${room?.opponentName ?? colorNamePt(msg.color)} abandonou a partida.`,
+          });
+          soundFx.gameOver(activeConfig.soundEnabled);
+          break;
+        }
+
+        case 'rematch_request': {
+          setOnlineRoom((prev) =>
+            prev ? { ...prev, rematchState: 'received' } : prev
+          );
+          setBanner({
+            tone: 'info',
+            text: `${room?.opponentName ?? 'Seu oponente'} pediu revanche!`,
+          });
+          break;
+        }
+
+        case 'rematch_accept': {
+          if (!room) return;
+          const nextMyColor =
+            room.role === 'host'
+              ? msg.newHostColor
+              : opponentColor(msg.newHostColor);
+          const updatedRoom: OnlineRoomInfo = {
+            ...room,
+            myColor: nextMyColor,
+            rematchState: 'none',
+          };
+          setOnlineRoom(updatedRoom);
+          onlineRoomRef.current = updatedRoom;
+          resetBoardState(nextMyColor);
+          setBanner({
+            tone: 'success',
+            text: `Revanche iniciada! Agora você joga de ${colorNamePt(nextMyColor)}.`,
+          });
+          soundFx.correct(activeConfig.soundEnabled);
+          break;
+        }
+      }
+    },
     [
-      config.autoFlipPvp,
-      config.mode,
-      config.soundEnabled,
-      fen,
-      recordPosition,
-      updatePlayerStats,
+      commitFailedAttempt,
+      commitSuccessfulMove,
+      disconnectOnline,
+      resetBoardState,
     ]
   );
+
+  const createOnlineClient = useCallback(
+    (onConnected?: () => void) => {
+      onlineClientRef.current?.destroy();
+      const client = new OnlineRoomClient({
+        onMessage: handleOnlineMessage,
+        onPeerConnected: () => {
+          onConnected?.();
+        },
+        onPeerDisconnected: (reason) => {
+          setOpponentSolving(null);
+          setOnlineRoom((prev) =>
+            prev ? { ...prev, status: 'disconnected' } : prev
+          );
+          setBanner({
+            tone: 'danger',
+            text: reason || 'Conexão com o oponente encerrada.',
+          });
+        },
+        onError: (msg) => {
+          setOnlineError(msg);
+        },
+      });
+      onlineClientRef.current = client;
+      return client;
+    },
+    [handleOnlineMessage]
+  );
+
+  const handleCreateRoom = useCallback(
+    async (req: HostRoomRequest) => {
+      setOnlineError(null);
+      const chosenColor: PlayerColor =
+        req.colorChoice === 'random'
+          ? Math.random() < 0.5
+            ? 'w'
+            : 'b'
+          : req.colorChoice;
+
+      pendingHostSetupRef.current = {
+        difficulty: req.difficulty,
+        timerBaseSec: req.timerBaseSec,
+      };
+
+      const initialCode = generateRoomCode();
+      const creatingRoom: OnlineRoomInfo = {
+        code: initialCode,
+        role: 'host',
+        status: 'creating',
+        myColor: chosenColor,
+        myName: req.playerName,
+        opponentName: 'Aguardando...',
+        rematchState: 'none',
+      };
+      setOnlineRoom(creatingRoom);
+      onlineRoomRef.current = creatingRoom;
+
+      const client = createOnlineClient();
+      try {
+        let finalCode: string;
+        try {
+          finalCode = await client.hostRoom(initialCode);
+        } catch {
+          const retryCode = generateRoomCode();
+          finalCode = await client.hostRoom(retryCode);
+        }
+
+        const waitingRoom: OnlineRoomInfo = {
+          ...creatingRoom,
+          code: finalCode,
+          status: 'waiting',
+        };
+        setOnlineRoom(waitingRoom);
+        onlineRoomRef.current = waitingRoom;
+      } catch (err) {
+        disconnectOnline();
+        setOnlineError(
+          err instanceof Error ? err.message : 'Erro ao criar a sala.'
+        );
+      }
+    },
+    [createOnlineClient, disconnectOnline]
+  );
+
+  const handleJoinRoom = useCallback(
+    async (code: string, playerName: string) => {
+      setOnlineError(null);
+      const joiningRoom: OnlineRoomInfo = {
+        code,
+        role: 'guest',
+        status: 'joining',
+        myColor: 'b',
+        myName: playerName,
+        opponentName: 'Anfitrião',
+        rematchState: 'none',
+      };
+      setOnlineRoom(joiningRoom);
+      onlineRoomRef.current = joiningRoom;
+
+      const client = createOnlineClient(() => {
+        client.send({ type: 'hello', name: playerName });
+      });
+
+      try {
+        await client.joinRoom(code);
+      } catch (err) {
+        disconnectOnline();
+        setOnlineError(
+          err instanceof Error ? err.message : 'Não foi possível entrar na sala.'
+        );
+      }
+    },
+    [createOnlineClient, disconnectOnline]
+  );
+
+  const handleLeaveOnlineRoom = useCallback(() => {
+    disconnectOnline();
+    startNewGame({ ...configRef.current, mode: 'bot' });
+    setBanner({ tone: 'info', text: 'Você saiu da sala online.' });
+  }, [disconnectOnline, startNewGame]);
+
+  const handleRequestRematch = useCallback(() => {
+    if (!onlineRoom || onlineRoom.status !== 'connected') return;
+    if (onlineRoom.rematchState === 'received') {
+      // Accept opponent's rematch request & swap colors
+      const currentHostColor =
+        onlineRoom.role === 'host'
+          ? onlineRoom.myColor
+          : opponentColor(onlineRoom.myColor);
+      const newHostColor = opponentColor(currentHostColor);
+      onlineClientRef.current?.send({
+        type: 'rematch_accept',
+        newHostColor,
+      });
+      const nextMyColor =
+        onlineRoom.role === 'host'
+          ? newHostColor
+          : opponentColor(newHostColor);
+      const updated: OnlineRoomInfo = {
+        ...onlineRoom,
+        myColor: nextMyColor,
+        rematchState: 'none',
+      };
+      setOnlineRoom(updated);
+      onlineRoomRef.current = updated;
+      resetBoardState(nextMyColor);
+      setBanner({
+        tone: 'success',
+        text: `Revanche iniciada! Agora você joga de ${colorNamePt(nextMyColor)}.`,
+      });
+      return;
+    }
+
+    onlineClientRef.current?.send({ type: 'rematch_request' });
+    setOnlineRoom((prev) => (prev ? { ...prev, rematchState: 'sent' } : prev));
+  }, [onlineRoom, resetBoardState]);
+
+  const handleCopyActiveLink = async () => {
+    if (!onlineRoom) return;
+    const link = buildInviteUrl(onlineRoom.code);
+    try {
+      await navigator.clipboard.writeText(link);
+      setCopiedRoomLink(true);
+      window.setTimeout(() => setCopiedRoomLink(false), 1800);
+    } catch {
+      // ignore
+    }
+  };
 
   // Trigger a human move attempt -> opens math challenge modal
   const initiateMoveChallenge = useCallback(
@@ -389,6 +864,17 @@ export function App() {
         config.timerBaseSec
       );
 
+      if (config.mode === 'online' && onlineRoom?.status === 'connected') {
+        onlineClientRef.current?.send({
+          type: 'solving_start',
+          piece: challengePiece,
+          from,
+          to,
+          expression: problem.expression,
+          promptLabel: problem.promptLabel,
+        });
+      }
+
       setPendingPromotion(null);
       setSelectedSquare(null);
       setPendingMove({
@@ -402,12 +888,12 @@ export function App() {
         problem,
       });
     },
-    [chess, config.difficulty, config.timerBaseSec]
+    [chess, config.difficulty, config.mode, config.timerBaseSec, onlineRoom?.status]
   );
 
   const attemptMove = useCallback(
     (from: Square, to: Square) => {
-      if (isBotTurn || pendingMove || gameOver) return;
+      if (boardLocked) return;
       const moves = getLegalMovesForSquare(chess, from);
       const isLegal = moves.some((m) => m.to === to);
       if (!isLegal) return;
@@ -419,16 +905,15 @@ export function App() {
 
       initiateMoveChallenge(from, to);
     },
-    [chess, gameOver, initiateMoveChallenge, isBotTurn, pendingMove]
+    [boardLocked, chess, initiateMoveChallenge]
   );
 
   const handleSquareClick = useCallback(
     (square: Square) => {
-      if (isBotTurn || pendingMove || pendingPromotion || gameOver) return;
+      if (boardLocked || pendingPromotion) return;
 
       const clickedPiece = chess.get(square);
 
-      // If we already have a piece selected, try moving to clicked square
       if (selectedSquare) {
         if (selectedSquare === square) {
           setSelectedSquare(null);
@@ -441,7 +926,6 @@ export function App() {
         }
       }
 
-      // Otherwise select own piece
       if (clickedPiece && clickedPiece.color === chess.turn()) {
         setSelectedSquare(square);
       } else {
@@ -450,11 +934,9 @@ export function App() {
     },
     [
       attemptMove,
+      boardLocked,
       chess,
-      gameOver,
-      isBotTurn,
       legalMoves,
-      pendingMove,
       pendingPromotion,
       selectedSquare,
     ]
@@ -524,7 +1006,7 @@ export function App() {
               promo,
               problem,
               1.1,
-              true
+              { isBot: true }
             );
           } else {
             soundFx.wrong(config.soundEnabled);
@@ -534,7 +1016,7 @@ export function App() {
               problem,
               'miss',
               String(result.botAnswer),
-              true
+              { isBot: true }
             );
           }
         }, 850);
@@ -564,6 +1046,20 @@ export function App() {
 
   const handleResign = () => {
     if (gameOver) return;
+    if (config.mode === 'online' && onlineRoom) {
+      const loser = onlineRoom.myColor;
+      const winner = opponentColor(loser);
+      onlineClientRef.current?.send({ type: 'resign', color: loser });
+      setGameOver({
+        winner,
+        reason: 'resign',
+        title: `${colorNamePt(winner)} vencem por desistência`,
+        description: `${onlineRoom.myName} abandonou a partida.`,
+      });
+      soundFx.gameOver(config.soundEnabled);
+      return;
+    }
+
     const loser = config.mode === 'bot' ? config.humanColor : turn;
     const winner = opponentColor(loser);
     setGameOver({
@@ -580,6 +1076,8 @@ export function App() {
 
   const renderPlayerStrip = (color: PlayerColor) => {
     const isBot = config.mode === 'bot' && color !== config.humanColor;
+    const isOnline = config.mode === 'online' && onlineRoom !== null;
+    const isOnlineMe = isOnline && onlineRoom.myColor === color;
     const isActive = !gameOver && turn === color;
     const pStats = stats[color];
     const totalAttempts = pStats.correct + pStats.wrong + pStats.timeouts;
@@ -591,6 +1089,29 @@ export function App() {
     const advantage =
       color === 'w' ? captured.materialDiff : -captured.materialDiff;
 
+    let displayName: string;
+    if (isOnline && onlineRoom) {
+      displayName = isOnlineMe
+        ? `${onlineRoom.myName} (Você • ${colorNamePt(color)})`
+        : `${onlineRoom.opponentName} (${colorNamePt(color)})`;
+    } else if (isBot) {
+      displayName = `Bot IA (${BOT_LABELS[config.botStrength]})`;
+    } else if (config.mode === 'bot') {
+      displayName = `Você (${colorNamePt(color)})`;
+    } else {
+      displayName = `Jogador ${colorNamePt(color)}`;
+    }
+
+    const activeLabel = isBot
+      ? 'Pensando...'
+      : isOnline
+        ? isOnlineMe
+          ? 'Sua vez'
+          : opponentSolving
+            ? 'Calculando...'
+            : 'Vez do oponente'
+        : 'Sua vez';
+
     return (
       <div className={`player-strip ${isActive ? 'player-strip-active' : ''}`}>
         <div className="player-strip-left">
@@ -599,18 +1120,8 @@ export function App() {
           </div>
           <div>
             <div className="player-name-row">
-              <strong>
-                {isBot
-                  ? `Bot IA (${BOT_LABELS[config.botStrength]})`
-                  : config.mode === 'bot'
-                    ? `Você (${colorNamePt(color)})`
-                    : `Jogador ${colorNamePt(color)}`}
-              </strong>
-              {isActive && (
-                <span className="turn-pill">
-                  {isBot ? 'Pensando...' : 'Sua vez'}
-                </span>
-              )}
+              <strong>{displayName}</strong>
+              {isActive && <span className="turn-pill">{activeLabel}</span>}
             </div>
             <div className="captured-row">
               {capturedPieces.length > 0 ? (
@@ -663,7 +1174,9 @@ export function App() {
     ? { from: pendingMove.from, to: pendingMove.to }
     : botThinking?.from && botThinking?.to
       ? { from: botThinking.from, to: botThinking.to }
-      : null;
+      : opponentSolving
+        ? { from: opponentSolving.from, to: opponentSolving.to }
+        : null;
 
   return (
     <div className="app-root">
@@ -682,12 +1195,41 @@ export function App() {
         </div>
 
         <div className="topbar-actions">
-          <span className="mode-pill">
-            {config.mode === 'bot'
-              ? `IA ${BOT_LABELS[config.botStrength]}`
-              : '2 Jogadores'}{' '}
-            • {DIFFICULTY_LABELS[config.difficulty]} • {config.timerBaseSec}s
-          </span>
+          {config.mode === 'online' && onlineRoom ? (
+            <div className="online-room-pill">
+              {onlineRoom.status === 'connected' ? (
+                <Wifi size={14} className="accent-emerald" />
+              ) : (
+                <WifiOff size={14} className="accent-red" />
+              )}
+              <span>
+                Sala <strong>{onlineRoom.code}</strong>
+              </span>
+              <button
+                type="button"
+                className="pill-mini-btn"
+                onClick={handleCopyActiveLink}
+                title="Copiar link de convite"
+              >
+                {copiedRoomLink ? <Check size={13} /> : <Copy size={13} />}
+              </button>
+              <button
+                type="button"
+                className="pill-mini-btn pill-mini-danger"
+                onClick={handleLeaveOnlineRoom}
+                title="Sair da sala online"
+              >
+                <LogOut size={13} />
+              </button>
+            </div>
+          ) : (
+            <span className="mode-pill">
+              {config.mode === 'bot'
+                ? `IA ${BOT_LABELS[config.botStrength]}`
+                : '2 Jogadores'}{' '}
+              • {DIFFICULTY_LABELS[config.difficulty]} • {config.timerBaseSec}s
+            </span>
+          )}
 
           <button
             type="button"
@@ -721,6 +1263,17 @@ export function App() {
 
           <button
             type="button"
+            className="btn btn-online btn-sm"
+            onClick={() => {
+              setOnlineError(null);
+              setShowOnlineModal(true);
+            }}
+          >
+            <Globe size={16} /> Sala 1v1
+          </button>
+
+          <button
+            type="button"
             className="btn btn-primary btn-sm"
             onClick={() => setShowSetup(true)}
           >
@@ -734,6 +1287,22 @@ export function App() {
         {/* Left: Board Column */}
         <section className="board-column">
           {renderPlayerStrip(topColor)}
+
+          {/* Live Online Opponent Solving Banner */}
+          {opponentSolving && onlineRoom && (
+            <div className="bot-live-bar">
+              <Zap size={18} className="accent-amber" />
+              <span>
+                <strong>{onlineRoom.opponentName}</strong> está resolvendo uma
+                conta para mover{' '}
+                <strong>
+                  {PIECE_META[opponentSolving.piece].name} ({opponentSolving.from}
+                  →{opponentSolving.to})
+                </strong>
+                ...
+              </span>
+            </div>
+          )}
 
           {/* Live Bot Solving Banner */}
           {botThinking && (
@@ -774,7 +1343,7 @@ export function App() {
           )}
 
           {/* Transient Status Banner */}
-          {banner && !botThinking && (
+          {banner && !botThinking && !opponentSolving && (
             <div className={`status-banner banner-${banner.tone}`}>
               <span>{banner.text}</span>
             </div>
@@ -788,7 +1357,7 @@ export function App() {
             lastMove={lastMove}
             pendingHighlight={pendingHighlight}
             checkSquare={checkSquare}
-            disabled={isBotTurn || Boolean(pendingMove) || Boolean(gameOver)}
+            disabled={boardLocked}
             onSquareClick={handleSquareClick}
             onDropMove={attemptMove}
           />
@@ -807,20 +1376,50 @@ export function App() {
               <h2>{gameOver.title}</h2>
               <p>{gameOver.description}</p>
               <div className="gameover-actions">
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  onClick={() => startNewGame(config)}
-                >
-                  <RefreshCw size={16} /> Revanche
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-ghost"
-                  onClick={() => setShowSetup(true)}
-                >
-                  Configurar
-                </button>
+                {config.mode === 'online' && onlineRoom ? (
+                  <>
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      onClick={handleRequestRematch}
+                      disabled={
+                        onlineRoom.status !== 'connected' ||
+                        onlineRoom.rematchState === 'sent'
+                      }
+                    >
+                      <RefreshCw size={16} />
+                      {onlineRoom.rematchState === 'received'
+                        ? 'Aceitar Revanche'
+                        : onlineRoom.rematchState === 'sent'
+                          ? 'Aguardando oponente...'
+                          : 'Pedir Revanche'}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-ghost"
+                      onClick={handleLeaveOnlineRoom}
+                    >
+                      Sair da Sala
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      onClick={() => startNewGame(config)}
+                    >
+                      <RefreshCw size={16} /> Revanche
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-ghost"
+                      onClick={() => setShowSetup(true)}
+                    >
+                      Configurar
+                    </button>
+                  </>
+                )}
               </div>
             </div>
           )}
@@ -935,13 +1534,23 @@ export function App() {
 
           {/* Quick Controls */}
           <div className="sidebar-footer-actions">
-            <button
-              type="button"
-              className="btn btn-ghost full-width"
-              onClick={() => startNewGame(config)}
-            >
-              <RefreshCw size={15} /> Reiniciar
-            </button>
+            {config.mode === 'online' ? (
+              <button
+                type="button"
+                className="btn btn-ghost full-width"
+                onClick={handleLeaveOnlineRoom}
+              >
+                <LogOut size={15} /> Sair da Sala
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="btn btn-ghost full-width"
+                onClick={() => startNewGame(config)}
+              >
+                <RefreshCw size={15} /> Reiniciar
+              </button>
+            )}
             <button
               type="button"
               className="btn btn-danger-outline full-width"
@@ -979,8 +1588,7 @@ export function App() {
               pendingMove.to,
               pendingMove.promotion,
               pendingMove.problem,
-              elapsedSec,
-              false
+              elapsedSec
             )
           }
           onFail={(reason, givenAnswer) =>
@@ -989,8 +1597,7 @@ export function App() {
               pendingMove.to,
               pendingMove.problem,
               reason,
-              givenAnswer,
-              false
+              givenAnswer
             )
           }
         />
@@ -1001,7 +1608,32 @@ export function App() {
           currentConfig={config}
           canClose={true}
           onStart={startNewGame}
+          onOpenOnline={() => {
+            setShowSetup(false);
+            setOnlineError(null);
+            setShowOnlineModal(true);
+          }}
           onClose={() => setShowSetup(false)}
+        />
+      )}
+
+      {showOnlineModal && (
+        <OnlineRoomModal
+          initialJoinCode={initialInviteCode}
+          defaultDifficulty={config.difficulty}
+          defaultTimer={config.timerBaseSec}
+          roomInfo={onlineRoom}
+          error={onlineError}
+          onCreateRoom={handleCreateRoom}
+          onJoinRoom={handleJoinRoom}
+          onCancelWaiting={() => {
+            disconnectOnline();
+            setShowOnlineModal(false);
+          }}
+          onClose={() => {
+            setShowOnlineModal(false);
+            setOnlineError(null);
+          }}
         />
       )}
 

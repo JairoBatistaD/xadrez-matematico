@@ -2,10 +2,87 @@ import type { PieceSymbol, Square } from 'chess.js';
 
 export type PlayerColor = 'w' | 'b';
 export type PieceType = PieceSymbol; // 'p' | 'n' | 'b' | 'r' | 'q' | 'k'
-export type GameMode = 'pvp' | 'bot';
+export type GameMode = 'pvp' | 'bot' | 'online';
 export type DifficultyLevel = 'facil' | 'medio' | 'dificil';
 export type BotStrength = 'iniciante' | 'intermediario' | 'forte';
 export type TimerPreset = 15 | 25 | 40;
+export type OnlineRole = 'host' | 'guest';
+export type OnlineStatus =
+  | 'idle'
+  | 'creating'
+  | 'waiting'
+  | 'joining'
+  | 'connected'
+  | 'disconnected';
+
+export interface OnlineRoomInfo {
+  code: string;
+  role: OnlineRole;
+  status: OnlineStatus;
+  myColor: PlayerColor;
+  myName: string;
+  opponentName: string;
+  rematchState: 'none' | 'sent' | 'received';
+}
+
+export interface OpponentSolvingState {
+  piece: PieceType;
+  from: Square;
+  to: Square;
+  expression: string;
+  promptLabel?: string;
+}
+
+export type OnlineMessage =
+  | {
+      type: 'hello';
+      name: string;
+    }
+  | {
+      type: 'welcome';
+      hostName: string;
+      guestColor: PlayerColor;
+      difficulty: DifficultyLevel;
+      timerBaseSec: TimerPreset;
+    }
+  | {
+      type: 'room_full';
+    }
+  | {
+      type: 'solving_start';
+      piece: PieceType;
+      from: Square;
+      to: Square;
+      expression: string;
+      promptLabel?: string;
+    }
+  | {
+      type: 'move_committed';
+      from: Square;
+      to: Square;
+      promotion?: Exclude<PieceType, 'p' | 'k'>;
+      problem: MathProblem;
+      elapsedSec: number;
+    }
+  | {
+      type: 'turn_failed';
+      from: Square;
+      to: Square;
+      problem: MathProblem;
+      reason: 'miss' | 'timeout';
+      givenAnswer?: string;
+    }
+  | {
+      type: 'resign';
+      color: PlayerColor;
+    }
+  | {
+      type: 'rematch_request';
+    }
+  | {
+      type: 'rematch_accept';
+      newHostColor: PlayerColor;
+    };
 
 export interface GameConfig {
   mode: GameMode;

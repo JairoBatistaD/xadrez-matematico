@@ -13,7 +13,8 @@ Um jogo de xadrez interativo desenvolvido em **React + TypeScript + Vite** onde 
   - **Torre / Rei** (Nível 3) → multiplicação, divisão exata e expressões
   - **Dama** (Nível 4) → expressões compostas, potências, raízes exatas e equações de 1º grau
 - **Cronômetro por Desafio**: tempo base configurável (`15s`, `25s`, `40s`) com bônus de segundos para peças mais difíceis.
-- **2 Modos de Jogo**:
+- **3 Modos de Jogo**:
+  - **Salas Online 1vs1 (WebRTC / PeerJS)** com código da sala e link de convite (`?sala=CODIGO`), sincronização em tempo real de lances, contas, erros/passar a vez e revanche com troca de cores — funciona direto em sites estáticos sem back-end extra.
   - **Contra IA (Bot)** nos níveis `Iniciante`, `Intermediário` e `Forte` (minimax com poda alfa-beta — e o Bot também precisa acertar contas!).
   - **2 Jogadores (Local)** com opção de girar o tabuleiro automaticamente a cada turno.
 - **Interface Moderna**: peças SVG estilo Staunton, suporte a clique e *drag & drop*, efeitos sonoros sintetizados via Web Audio, placar de acertos/erros e histórico completo da partida.

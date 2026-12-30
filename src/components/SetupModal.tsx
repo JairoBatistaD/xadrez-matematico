@@ -1,10 +1,9 @@
 import React, { useState } from 'react';
-import { Bot, Clock, GraduationCap, Play, Users, X } from 'lucide-react';
+import { Bot, Clock, Globe, GraduationCap, Play, Users, X } from 'lucide-react';
 import type {
   BotStrength,
   DifficultyLevel,
   GameConfig,
-  GameMode,
   PlayerColor,
   TimerPreset,
 } from '../types/game';
@@ -13,6 +12,7 @@ interface SetupModalProps {
   currentConfig: GameConfig;
   canClose: boolean;
   onStart: (config: GameConfig) => void;
+  onOpenOnline: () => void;
   onClose: () => void;
 }
 
@@ -20,9 +20,12 @@ export const SetupModal: React.FC<SetupModalProps> = ({
   currentConfig,
   canClose,
   onStart,
+  onOpenOnline,
   onClose,
 }) => {
-  const [mode, setMode] = useState<GameMode>(currentConfig.mode);
+  const [mode, setMode] = useState<'bot' | 'pvp'>(
+    currentConfig.mode === 'pvp' ? 'pvp' : 'bot'
+  );
   const [difficulty, setDifficulty] = useState<DifficultyLevel>(
     currentConfig.difficulty
   );
@@ -78,15 +81,15 @@ export const SetupModal: React.FC<SetupModalProps> = ({
           {/* Game Mode */}
           <div className="form-section">
             <label className="section-label">Modo de Jogo</label>
-            <div className="choice-grid cols-2">
+            <div className="choice-grid cols-3">
               <button
                 type="button"
                 className={`choice-card ${mode === 'bot' ? 'choice-active' : ''}`}
                 onClick={() => setMode('bot')}
               >
                 <Bot size={22} />
-                <strong>Contra IA (Bot)</strong>
-                <span>O Bot também resolve contas</span>
+                <strong>Contra IA</strong>
+                <span>Bot também resolve contas</span>
               </button>
               <button
                 type="button"
@@ -95,7 +98,16 @@ export const SetupModal: React.FC<SetupModalProps> = ({
               >
                 <Users size={22} />
                 <strong>2 Jogadores</strong>
-                <span>Local no mesmo dispositivo</span>
+                <span>Local no mesmo aparelho</span>
+              </button>
+              <button
+                type="button"
+                className="choice-card choice-online-card"
+                onClick={onOpenOnline}
+              >
+                <Globe size={22} className="accent-emerald" />
+                <strong>Online 1vs1</strong>
+                <span>Criar ou entrar em sala</span>
               </button>
             </div>
           </div>

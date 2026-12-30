@@ -11,6 +11,11 @@ import {
   getComplexity,
 } from './mathGenerator';
 import { chooseBotMove } from './chessAI';
+import {
+  generateRoomCode,
+  normalizeRoomCode,
+  roomCodeToPeerId,
+} from './onlineRoom';
 import type { DifficultyLevel, PieceType } from '../types/game';
 
 describe('chessEngine pass-turn mechanics', () => {
@@ -110,5 +115,20 @@ describe('chessAI', () => {
     const move = chooseBotMove(fen, 'intermediario');
     expect(move).not.toBeNull();
     expect(move!.san).toBe('Qxf7#');
+  });
+});
+
+describe('onlineRoom utilities', () => {
+  it('generates clean 6-char uppercase room codes without ambiguous chars', () => {
+    for (let i = 0; i < 20; i++) {
+      const code = generateRoomCode();
+      expect(code).toMatch(/^[A-Z2-9]{6}$/);
+      expect(code).not.toMatch(/[01OIL]/);
+    }
+  });
+
+  it('normalizes user-typed codes and namespaces peer IDs', () => {
+    expect(normalizeRoomCode('  k7m-9p2  ')).toBe('K7M9P2');
+    expect(roomCodeToPeerId('k7m9p2')).toBe('xm-xadrez-matematico-v1-K7M9P2');
   });
 });
