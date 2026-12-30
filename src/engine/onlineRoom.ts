@@ -1,16 +1,6 @@
-import Peer, { type DataConnection } from 'peerjs';
 import type { OnlineMessage } from '../types/game';
 
-const ROOM_PREFIX = 'xm-xadrez-matematico-v1-';
 const CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
-
-const ICE_CONFIG: RTCConfiguration = {
-  iceServers: [
-    { urls: 'stun:stun.l.google.com:19302' },
-    { urls: 'stun:stun1.l.google.com:19302' },
-    { urls: 'stun:stun2.l.google.com:19302' },
-  ],
-};
 
 export function generateRoomCode(length = 6): string {
   let code = '';
@@ -28,8 +18,16 @@ export function normalizeRoomCode(raw: string): string {
     .slice(0, 8);
 }
 
-export function roomCodeToPeerId(code: string): string {
-  return `${ROOM_PREFIX}${normalizeRoomCode(code)}`;
+export function getWebSocketUrl(): string {
+  const envUrl = import.meta.env.VITE_WS_URL as string | undefined;
+  if (envUrl && envUrl.trim().length > 0) {
+    return envUrl.trim();
+  }
+  if (typeof window === 'undefined') {
+    return 'ws://localhost:3001/ws';
+  }
+  const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${protocol}//${window.location.host}/ws`;
 }
 
 export function buildInviteUrl(code: string): string {
@@ -59,24 +57,6 @@ export function clearInviteCodeFromUrl(): void {
   }
 }
 
-function mapPeerError(err: { type?: string; message?: string }): string {
-  switch (err.type) {
-    case 'peer-unavailable':
-      return 'Sala não encontrada. Confira o código e peça para o anfitrião manter a aba aberta.';
-    case 'unavailable-id':
-      return 'Este código de sala já está em uso. Tente gerar um novo código.';
-    case 'network':
-    case 'server-error':
-    case 'socket-error':
-    case 'socket-closed':
-      return 'Não foi possível conectar ao servidor de salas. Verifique sua conexão e tente novamente.';
-    case 'webrtc':
-      return 'Falha na conexão direta (WebRTC). Tente novamente ou teste em outra rede.';
-    default:
-      return err.message || 'Erro ao conectar na sala online.';
-  }
-}
-
 export interface RoomClientCallbacks {
   onMessage: (msg: OnlineMessage) => void;
   onPeerConnected: () => void;
@@ -84,182 +64,236 @@ export interface RoomClientCallbacks {
   onError: (message: string) => void;
 }
 
+type ServerPacket =
+  | { type: 'room_created'; code: string }
+  | { type: 'room_joined'; code: string }
+  | { type: 'room_error'; code?: string; message: string }
+  | { type: 'peer_connected' }
+  | { type: 'peer_disconnected'; reason?: string }
+  | { type: 'relay'; payload: OnlineMessage }
+  | { type: 'pong' };
+
 export class OnlineRoomClient {
-  private peer: Peer | null = null;
-  private conn: DataConnection | null = null;
+  private ws: WebSocket | null = null;
   private callbacks: RoomClientCallbacks;
-  private joinTimeoutId: number | null = null;
+  private pingIntervalId: number | null = null;
+  private connectTimeoutId: number | null = null;
   private destroyed = false;
+  private peerActive = false;
 
   constructor(callbacks: RoomClientCallbacks) {
     this.callbacks = callbacks;
   }
 
-  /**
-   * Creates a host peer with the given room code and waits for 1 guest to connect.
-   */
   hostRoom(code: string): Promise<string> {
-    this.destroy();
-    this.destroyed = false;
-
     const normalized = normalizeRoomCode(code);
-    const peerId = roomCodeToPeerId(normalized);
-
-    return new Promise((resolve, reject) => {
-      const peer = new Peer(peerId, {
-        debug: 0,
-        config: ICE_CONFIG,
-      });
-      this.peer = peer;
-      let settled = false;
-
-      peer.on('open', () => {
-        if (!settled) {
-          settled = true;
-          resolve(normalized);
+    return this.openAndRun<string>((ws, resolve, reject) => {
+      ws.send(JSON.stringify({ type: 'create_room', code: normalized }));
+      return (packet) => {
+        if (packet.type === 'room_created') {
+          resolve(packet.code);
+          return true;
         }
-      });
-
-      peer.on('connection', (incomingConn) => {
-        // Allow only a single opponent per 1v1 room
-        if (this.conn && this.conn.open) {
-          incomingConn.on('open', () => {
-            incomingConn.send({ type: 'room_full' } satisfies OnlineMessage);
-            window.setTimeout(() => incomingConn.close(), 250);
-          });
-          return;
+        if (packet.type === 'room_error') {
+          reject(new Error(packet.message));
+          return true;
         }
-        this.attachConnection(incomingConn);
-      });
-
-      peer.on('error', (err) => {
-        const msg = mapPeerError(err);
-        if (!settled) {
-          settled = true;
-          reject(new Error(msg));
-        } else if (!this.destroyed) {
-          this.callbacks.onError(msg);
-        }
-      });
+        return false;
+      };
     });
   }
 
-  /**
-   * Connects as a guest to an existing host room code.
-   */
   joinRoom(code: string): Promise<void> {
-    this.destroy();
-    this.destroyed = false;
-
     const normalized = normalizeRoomCode(code);
     if (normalized.length < 4) {
       return Promise.reject(new Error('Digite um código de sala válido.'));
     }
 
-    const hostPeerId = roomCodeToPeerId(normalized);
-
-    return new Promise((resolve, reject) => {
-      const peer = new Peer({
-        debug: 0,
-        config: ICE_CONFIG,
-      });
-      this.peer = peer;
-      let settled = false;
-
-      const fail = (message: string) => {
-        this.clearJoinTimeout();
-        if (!settled) {
-          settled = true;
-          reject(new Error(message));
-        } else if (!this.destroyed) {
-          this.callbacks.onError(message);
+    return this.openAndRun<void>((ws, resolve, reject) => {
+      ws.send(JSON.stringify({ type: 'join_room', code: normalized }));
+      return (packet) => {
+        if (packet.type === 'room_joined') {
+          resolve();
+          return true;
         }
+        if (packet.type === 'room_error') {
+          reject(new Error(packet.message));
+          return true;
+        }
+        return false;
       };
-
-      this.joinTimeoutId = window.setTimeout(() => {
-        fail(
-          'Tempo esgotado ao entrar na sala. Confira o código e se o anfitrião está online.'
-        );
-        this.destroy();
-      }, 14000);
-
-      peer.on('open', () => {
-        const conn = peer.connect(hostPeerId, { reliable: true });
-        this.attachConnection(conn, () => {
-          this.clearJoinTimeout();
-          if (!settled) {
-            settled = true;
-            resolve();
-          }
-        });
-      });
-
-      peer.on('error', (err) => {
-        fail(mapPeerError(err));
-      });
     });
   }
 
-  private attachConnection(conn: DataConnection, onOpenOnce?: () => void) {
-    this.conn = conn;
+  private openAndRun<T>(
+    onSocketOpen: (
+      ws: WebSocket,
+      resolve: (value: T) => void,
+      reject: (err: Error) => void
+    ) => (packet: ServerPacket) => boolean
+  ): Promise<T> {
+    this.destroy();
+    this.destroyed = false;
+    this.peerActive = false;
 
-    conn.on('open', () => {
-      onOpenOnce?.();
-      this.callbacks.onPeerConnected();
-    });
+    const wsUrl = getWebSocketUrl();
 
-    conn.on('data', (data) => {
-      if (data && typeof data === 'object' && 'type' in data) {
-        this.callbacks.onMessage(data as OnlineMessage);
+    return new Promise<T>((resolve, reject) => {
+      let settled = false;
+      let handshakeHandler: ((packet: ServerPacket) => boolean) | null = null;
+
+      const finishReject = (message: string) => {
+        this.clearTimers();
+        if (!settled) {
+          settled = true;
+          this.destroy();
+          reject(new Error(message));
+        }
+      };
+
+      const finishResolve = (value: T) => {
+        if (this.connectTimeoutId !== null) {
+          window.clearTimeout(this.connectTimeoutId);
+          this.connectTimeoutId = null;
+        }
+        if (!settled) {
+          settled = true;
+          resolve(value);
+        }
+      };
+
+      let ws: WebSocket;
+      try {
+        ws = new WebSocket(wsUrl);
+      } catch {
+        reject(new Error('Não foi possível iniciar a conexão com o servidor de salas.'));
+        return;
       }
-    });
 
-    conn.on('close', () => {
-      if (!this.destroyed) {
-        this.callbacks.onPeerDisconnected('O oponente saiu da sala.');
-      }
-    });
+      this.ws = ws;
 
-    conn.on('error', (err) => {
-      if (!this.destroyed) {
-        this.callbacks.onError(
-          err?.message || 'Erro de comunicação na sala online.'
+      // 25s timeout gives Render free tier time to wake up if needed
+      this.connectTimeoutId = window.setTimeout(() => {
+        finishReject(
+          'Tempo esgotado ao conectar ao servidor de salas. Se o servidor no Render estiver acordando, tente novamente em alguns segundos.'
         );
-      }
+      }, 25000);
+
+      ws.addEventListener('open', () => {
+        if (this.destroyed) return;
+        this.startKeepalive();
+        handshakeHandler = onSocketOpen(ws, finishResolve, (err) => {
+          finishReject(err.message);
+        });
+      });
+
+      ws.addEventListener('message', (event) => {
+        if (this.destroyed) return;
+        let packet: ServerPacket;
+        try {
+          packet = JSON.parse(String(event.data)) as ServerPacket;
+        } catch {
+          return;
+        }
+
+        if (packet.type === 'pong') return;
+
+        if (!settled && handshakeHandler) {
+          const consumed = handshakeHandler(packet);
+          if (consumed) return;
+        }
+
+        switch (packet.type) {
+          case 'peer_connected': {
+            this.peerActive = true;
+            this.callbacks.onPeerConnected();
+            break;
+          }
+          case 'relay': {
+            if (packet.payload && typeof packet.payload === 'object') {
+              this.callbacks.onMessage(packet.payload);
+            }
+            break;
+          }
+          case 'peer_disconnected': {
+            this.peerActive = false;
+            this.callbacks.onPeerDisconnected(
+              packet.reason || 'O oponente saiu da sala.'
+            );
+            break;
+          }
+          case 'room_error': {
+            this.callbacks.onError(packet.message);
+            break;
+          }
+        }
+      });
+
+      ws.addEventListener('error', () => {
+        if (this.destroyed) return;
+        if (!settled) {
+          finishReject(
+            'Não foi possível conectar ao servidor WebSocket. Certifique-se de rodar o projeto como Web Service (npm start).'
+          );
+        } else {
+          this.callbacks.onError('Erro de conexão com o servidor da sala.');
+        }
+      });
+
+      ws.addEventListener('close', () => {
+        this.clearTimers();
+        if (this.destroyed) return;
+        if (!settled) {
+          finishReject(
+            'Conexão fechada pelo servidor de salas. Verifique se o Web Service está ativo.'
+          );
+        } else if (this.peerActive) {
+          this.peerActive = false;
+          this.callbacks.onPeerDisconnected('Conexão com o servidor encerrada.');
+        }
+      });
     });
   }
 
   send(msg: OnlineMessage): boolean {
-    if (!this.conn || !this.conn.open) return false;
-    this.conn.send(msg);
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
+    this.ws.send(JSON.stringify({ type: 'relay', payload: msg }));
     return true;
   }
 
-  private clearJoinTimeout() {
-    if (this.joinTimeoutId !== null) {
-      window.clearTimeout(this.joinTimeoutId);
-      this.joinTimeoutId = null;
+  private startKeepalive() {
+    if (this.pingIntervalId !== null) {
+      window.clearInterval(this.pingIntervalId);
+    }
+    this.pingIntervalId = window.setInterval(() => {
+      if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+        this.ws.send(JSON.stringify({ type: 'ping' }));
+      }
+    }, 18000);
+  }
+
+  private clearTimers() {
+    if (this.connectTimeoutId !== null) {
+      window.clearTimeout(this.connectTimeoutId);
+      this.connectTimeoutId = null;
+    }
+    if (this.pingIntervalId !== null) {
+      window.clearInterval(this.pingIntervalId);
+      this.pingIntervalId = null;
     }
   }
 
   destroy() {
     this.destroyed = true;
-    this.clearJoinTimeout();
-    if (this.conn) {
+    this.peerActive = false;
+    this.clearTimers();
+    if (this.ws) {
       try {
-        this.conn.close();
+        this.ws.close();
       } catch {
         // ignore
       }
-      this.conn = null;
-    }
-    if (this.peer) {
-      try {
-        this.peer.destroy();
-      } catch {
-        // ignore
-      }
-      this.peer = null;
+      this.ws = null;
     }
   }
 }

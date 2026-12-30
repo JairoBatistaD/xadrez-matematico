@@ -14,8 +14,9 @@ import { chooseBotMove } from './chessAI';
 import {
   generateRoomCode,
   normalizeRoomCode,
-  roomCodeToPeerId,
 } from './onlineRoom';
+// @ts-expect-error ESM server module
+import { createGameServer } from '../../server.mjs';
 import type { DifficultyLevel, PieceType } from '../types/game';
 
 describe('chessEngine pass-turn mechanics', () => {
@@ -127,8 +128,86 @@ describe('onlineRoom utilities', () => {
     }
   });
 
-  it('normalizes user-typed codes and namespaces peer IDs', () => {
+  it('normalizes user-typed codes cleanly', () => {
     expect(normalizeRoomCode('  k7m-9p2  ')).toBe('K7M9P2');
-    expect(roomCodeToPeerId('k7m9p2')).toBe('xm-xadrez-matematico-v1-K7M9P2');
+  });
+
+  it('connects host and guest via WebSocket server, relays messages, and blocks 3rd player', async () => {
+    const { httpServer, wss } = createGameServer();
+
+    await new Promise<void>((resolve) => {
+      httpServer.listen(0, '127.0.0.1', () => resolve());
+    });
+
+    const address = httpServer.address();
+    const port = typeof address === 'object' && address ? address.port : 0;
+    const wsUrl = `ws://127.0.0.1:${port}/ws`;
+
+    const connect = () =>
+      new Promise<{ ws: WebSocket; next: () => Promise<Record<string, unknown>> }>(
+        (resolve, reject) => {
+          const ws = new WebSocket(wsUrl);
+          const queue: Record<string, unknown>[] = [];
+          const waiters: ((msg: Record<string, unknown>) => void)[] = [];
+
+          ws.addEventListener('message', (event) => {
+            const parsed = JSON.parse(String(event.data)) as Record<
+              string,
+              unknown
+            >;
+            const waiter = waiters.shift();
+            if (waiter) {
+              waiter(parsed);
+            } else {
+              queue.push(parsed);
+            }
+          });
+
+          const next = () =>
+            queue.length > 0
+              ? Promise.resolve(queue.shift()!)
+              : new Promise<Record<string, unknown>>((r) => waiters.push(r));
+
+          ws.addEventListener('open', () => resolve({ ws, next }), { once: true });
+          ws.addEventListener('error', (err) => reject(err), { once: true });
+        }
+      );
+
+    const host = await connect();
+    host.ws.send(JSON.stringify({ type: 'create_room', code: 'ABC234' }));
+    expect(await host.next()).toEqual({ type: 'room_created', code: 'ABC234' });
+
+    const guest = await connect();
+    guest.ws.send(JSON.stringify({ type: 'join_room', code: 'ABC234' }));
+    expect(await guest.next()).toEqual({ type: 'room_joined', code: 'ABC234' });
+    expect(await host.next()).toEqual({ type: 'peer_connected' });
+    expect(await guest.next()).toEqual({ type: 'peer_connected' });
+
+    // Relay a move message from guest to host
+    guest.ws.send(
+      JSON.stringify({
+        type: 'relay',
+        payload: { type: 'hello', name: 'Maria' },
+      })
+    );
+    expect(await host.next()).toEqual({
+      type: 'relay',
+      payload: { type: 'hello', name: 'Maria' },
+    });
+
+    // 3rd player should be rejected because room is full
+    const intruder = await connect();
+    intruder.ws.send(JSON.stringify({ type: 'join_room', code: 'ABC234' }));
+    const intruderErr = await intruder.next();
+    expect(intruderErr.type).toBe('room_error');
+    expect(intruderErr.code).toBe('room_full');
+
+    // Cleanup
+    intruder.ws.close();
+    guest.ws.close();
+    host.ws.close();
+    await new Promise<void>((resolve) =>
+      wss.close(() => httpServer.close(() => resolve()))
+    );
   });
 });
