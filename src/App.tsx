@@ -72,6 +72,7 @@ import {
   type ComboBannerState,
 } from './components/ComboOverlay';
 import { GameOverCutsceneModal } from './components/GameOverCutsceneModal';
+import { StartModeModal } from './components/StartModeModal';
 import { ChessPiece } from './components/ChessPiece';
 import { MathChallengeModal } from './components/MathChallengeModal';
 import { PromotionModal } from './components/PromotionModal';
@@ -149,6 +150,9 @@ export function App() {
   );
   const [copiedRoomLink, setCopiedRoomLink] = useState<boolean>(false);
 
+  const [showStartScreen, setShowStartScreen] = useState<boolean>(
+    () => readInviteCodeFromUrl() === null
+  );
   const [showSetup, setShowSetup] = useState<boolean>(false);
   const [showRules, setShowRules] = useState<boolean>(false);
   const [showCutscene, setShowCutscene] = useState<boolean>(false);
@@ -1998,6 +2002,23 @@ export function App() {
       )}
 
       {showRules && <RulesModal onClose={() => setShowRules(false)} />}
+
+      {showStartScreen && (
+        <StartModeModal
+          onSelect={(variant, mode) => {
+            setShowStartScreen(false);
+            if (mode === 'online') {
+              const nextCfg = { ...config, variant };
+              setConfig(nextCfg);
+              configRef.current = nextCfg;
+              setOnlineError(null);
+              setShowOnlineModal(true);
+            } else {
+              startNewGame({ ...config, variant, mode });
+            }
+          }}
+        />
+      )}
 
       {comboBanner && <ComboOverlay key={comboBanner.id} combo={comboBanner} />}
 
